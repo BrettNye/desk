@@ -4,6 +4,7 @@
 #   desk.sh [--repo PATH] [--force] [--print] ROLE[:NAME] ...
 #   desk.sh [--repo PATH] --status   slots with branch, commits ahead/behind base, clean/dirty
 #   desk.sh [--repo PATH] --init     walk this repo through its desk.* settings
+#   desk.sh [--repo PATH] --doctor   check tools, accounts, MCP profiles and this repo's settings
 #   desk.sh [--repo PATH] --prune [--yes] [--force] [NAME|PATH ...]
 #   desk.sh --register ROLE [--color HEX] [--no-worktree] [--mcp NAME | --no-mcp]
 #   desk.sh --unregister ROLE
@@ -217,7 +218,7 @@ holder() {
 }
 
 repo=. force= print= status= prune= yes= register= color= nowt= unregister= roles=
-group= list= groups= ungroup= mcp= nomcp= mcpprofiles= mcpscan= init=
+group= list= groups= ungroup= mcp= nomcp= mcpprofiles= mcpscan= init= doctor=
 specs=()
 while (($#)); do
   case $1 in
@@ -226,6 +227,7 @@ while (($#)); do
     --print) print=1; shift ;;
     --status) status=1; shift ;;
     --init) init=1; shift ;;
+    --doctor) doctor=1; shift ;;
     --prune) prune=1; shift ;;
     --yes) yes=1; shift ;;
     --register) register=${2:?--register needs a role name}; shift 2 ;;
@@ -528,6 +530,22 @@ if [[ $mcpscan ]]; then
   DESK_MCP_DIR=$(cygpath -m "$MCP_DIR") exec node \
     "$(cygpath -m "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib/tab-context.mjs")" \
     --scan --repo "$(cygpath -m "$main")"
+fi
+
+# Read-only checks of the machine, then of the repo when run inside one; exits 1
+# on any FAIL. lib/doctor.mjs does the checking; this gathers what it checks.
+if [[ $doctor ]]; then
+  args=(--mcp-dir "$(cygpath -m "$MCP_DIR")" --wt-profile-file "$(cygpath -m "$WT_PROFILE_FILE")")
+  for r in "${!MCP[@]}"; do args+=(--role "$r=${MCP[$r]}"); done
+  if [[ $main ]]; then
+    args+=(--repo "$(cygpath -m "$main")" --base "$(base_ref)")
+    while read -r f; do
+      f=${f%$'\r'}
+      [[ $f ]] && args+=(--copy "$f")
+    done < <(git -C "$main" config --get-all desk.copy || true)
+    m=$(setting mcp); [[ $m ]] && args+=(--mcp "$m")
+  fi
+  exec node "$(cygpath -m "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib/doctor.mjs")" "${args[@]}"
 fi
 
 # One row per worktree: open or free, the tab's pid, the slot, its branch,

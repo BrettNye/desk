@@ -65,6 +65,18 @@ Accepted settings are written to the repo's local git config, so they stay with 
 
 Last, desk asks for a Windows Terminal profile for the tabs, if you have not saved one yet. Leave it blank to keep the default profile.
 
+## desk --doctor
+
+If something does not work, run this first, in a repo or anywhere else:
+
+```
+desk --doctor
+```
+
+It checks what desk needs and prints one line per check: `ok`, `warn` or `FAIL`. It checks that git, Windows Terminal (`wt.exe`), Node 22 or later and `claude` are installed, that your `contexts.json` reads and each account folder in it exists, that every MCP profile a role uses exists, and that your saved Windows Terminal profile exists. Inside a repo it also checks the repo's desk settings: that the base branch exists and that each `desk.copy` file is in the main checkout.
+
+It changes nothing. It exits with 1 if any check is `FAIL`, so a script can use it.
+
 ## Roles and groups
 
 A role sets the colour of a tab. The built-in roles are `spec`, `feature` and `bug`.
@@ -228,6 +240,8 @@ CLAUDE_CONFIG_DIR=~/.claude-work claude -p "Fix the failing test in test/parse.t
 ```
 
 ## Troubleshooting
+
+Run `desk --doctor` first: it names most setup problems.
 
 **`desk: Git Bash not found`**
 

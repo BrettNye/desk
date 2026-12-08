@@ -1146,3 +1146,23 @@ test('--help lists --wt-profile', () => {
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /--wt-profile/);
 });
+
+test('--doctor checks the repo and exits 1 when its base does not resolve', () => {
+  const { repo } = fixture();
+  let r = desk(repo, '--doctor');
+  assert.match(r.out, /^ok +desk\.base/m, r.err);
+  assert.match(r.out, /^ok +git/m);
+  git(repo, 'config', 'desk.base', 'origin/nope');
+  r = desk(repo, '--doctor');
+  assert.equal(r.code, 1);
+  assert.match(r.out, /^FAIL +desk\.base/m);
+});
+
+test('--doctor outside a repo runs the machine checks only', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'desk-norepo-'));
+  roots.push(dir);
+  const r = desk(dir, '--doctor');
+  assert.doesNotMatch(r.err, /not a git repo/);
+  assert.match(r.out, /^\w+ +git/m);
+  assert.doesNotMatch(r.out, /desk\.base/);
+});
