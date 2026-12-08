@@ -242,8 +242,9 @@ test('a free slot with commits on no branch is skipped, not reset', () => {
 });
 
 // spec1: clean at base. bug1: dirty. done: merged branch. wip: unmerged
-// branch. shipped: pushed, then its remote branch deleted, as after a
-// squash merge. Only spec1, done and shipped are safe to remove.
+// branch. shipped: pushed, then its remote branch deleted, with its commit on
+// no other ref. A deleted remote branch does not prove the work was merged, so
+// only spec1 and done are safe to remove.
 function pruneFixture() {
   const f = fixture();
   const { repo, pool } = f;
@@ -263,10 +264,40 @@ test('--prune removes only closed, clean, safe worktrees and their branches', ()
   const { repo, pool } = pruneFixture();
   const r = desk(repo, '--prune', '--yes');
   assert.equal(r.code, 0, r.err);
-  for (const gone of ['spec1', 'done', 'shipped']) assert.ok(!existsSync(join(pool, gone)), gone);
-  for (const kept of ['bug1', 'wip']) assert.ok(existsSync(join(pool, kept)), kept);
-  assert.deepEqual(branches(repo).sort(), ['trunk', 'wip']);
-  assert.match(r.out, /pruned 3/);
+  for (const gone of ['spec1', 'done']) assert.ok(!existsSync(join(pool, gone)), gone);
+  for (const kept of ['bug1', 'wip', 'shipped']) assert.ok(existsSync(join(pool, kept)), kept);
+  assert.deepEqual(branches(repo).sort(), ['shipped', 'trunk', 'wip']);
+  assert.match(r.out, /pruned 2/);
+});
+
+test('a branch whose upstream is gone is kept when no other ref holds its commits', () => {
+  const { repo, pool } = pruneFixture();
+  const r = desk(repo, '--prune', '--yes', 'shipped');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /keeping .*shipped: branch shipped is not merged/);
+  assert.ok(existsSync(join(pool, 'shipped')));
+  assert.ok(branches(repo).includes('shipped'));
+});
+
+test('a pushed branch that is not merged is kept, since only its own upstream holds it', () => {
+  const { repo, pool } = pruneFixture();
+  git(join(pool, 'wip'), 'push', '-q', '-u', 'origin', 'wip');
+  const r = desk(repo, '--prune', '--yes', 'wip');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /keeping .*wip: branch wip is not merged/);
+  assert.ok(existsSync(join(pool, 'wip')));
+  assert.ok(branches(repo).includes('wip'));
+});
+
+test('a branch whose upstream is gone is pruned when another ref still holds its commits', () => {
+  const { repo, pool } = pruneFixture();
+  // The same commit survives on another remote branch, so the work is provably kept.
+  git(join(pool, 'shipped'), 'push', '-q', 'origin', 'shipped:refs/heads/archive/shipped');
+  git(repo, 'fetch', '-q', 'origin');
+  const r = desk(repo, '--prune', '--yes', 'shipped');
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!existsSync(join(pool, 'shipped')));
+  assert.ok(!branches(repo).includes('shipped'));
 });
 
 test('--prune leaves a worktree open in a tab alone', async () => {

@@ -45,7 +45,8 @@
 # rerun adds tabs to it.
 #
 # --prune removes worktrees that are closed, clean, and whose work is safe:
-# merged into the default branch, or on a branch whose upstream is gone. It
+# merged into the default branch, or held by another branch, remote branch or
+# tag (a deleted upstream alone is not proof the work is safe). It
 # lists them and asks first; --yes skips the question. Named targets narrow
 # the sweep; --force removes a named target whatever its state.
 #
@@ -478,7 +479,15 @@ keep_reason() {
   why=$(unsafe "$1"); [[ $why ]] && { echo "$why"; return; }
   b=$(git -C "$1" symbolic-ref -q --short HEAD) || return 0
   git -C "$main" merge-base --is-ancestor "refs/heads/$b" "$base" && return
-  [[ $(git -C "$main" for-each-ref --format='%(upstream:track)' "refs/heads/$b") == '[gone]' ]] && return
+  # A deleted upstream is not proof: the remote branch may have gone without
+  # being merged. The work is safe only if another ref still holds its tip.
+  # The branch's own upstream does not count: a pushed branch that is still in
+  # progress is held there too, and is not finished work.
+  local r up
+  up=$(git -C "$main" for-each-ref --format='%(upstream)' "refs/heads/$b")
+  while read -r r; do
+    [[ $r != "refs/heads/$b" && $r != "$up" ]] && return
+  done < <(git -C "$main" for-each-ref --format='%(refname)' --contains "refs/heads/$b" refs/heads refs/remotes refs/tags)
   [[ $(git -C "$main" cherry "$base" "refs/heads/$b") == *+* ]] || return 0
   echo "branch $b is not merged"
 }
