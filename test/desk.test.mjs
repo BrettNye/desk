@@ -313,6 +313,22 @@ test('a branch whose upstream is gone is pruned when another ref still holds its
   assert.equal(r.code, 0, r.err);
   assert.ok(!existsSync(join(pool, 'shipped')));
   assert.ok(!branches(repo).includes('shipped'));
+  assert.match(r.out, /— held by origin\/archive\/shipped$/m);
+});
+
+test('--prune lists why each removal is safe', () => {
+  const { repo } = pruneFixture();
+  const r = desk(repo, '--prune', '--yes');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /spec1 +— detached, held by origin\/trunk$/m);
+  assert.match(r.out, /done +\(and branch done\) +— merged into origin\/trunk$/m);
+});
+
+test('a forced removal says it was forced and what it overrode', () => {
+  const { repo } = pruneFixture();
+  const r = desk(repo, '--prune', '--yes', '--force', 'wip');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /wip +— removed by --force \(branch wip is not merged\)$/m);
 });
 
 test('--prune leaves a worktree open in a tab alone', async () => {

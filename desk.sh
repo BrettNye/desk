@@ -479,17 +479,46 @@ keep_reason() {
   why=$(unsafe "$1"); [[ $why ]] && { echo "$why"; return; }
   b=$(git -C "$1" symbolic-ref -q --short HEAD) || return 0
   git -C "$main" merge-base --is-ancestor "refs/heads/$b" "$base" && return
-  # A deleted upstream is not proof: the remote branch may have gone without
-  # being merged. The work is safe only if another ref still holds its tip.
-  # The branch's own upstream does not count: a pushed branch that is still in
-  # progress is held there too, and is not finished work.
-  local r up
-  up=$(git -C "$main" for-each-ref --format='%(upstream)' "refs/heads/$b")
-  while read -r r; do
-    [[ $r != "refs/heads/$b" && $r != "$up" ]] && return
-  done < <(git -C "$main" for-each-ref --format='%(refname)' --contains "refs/heads/$b" refs/heads refs/remotes refs/tags)
+  [[ $(other_holder "$b") ]] && return
   [[ $(git -C "$main" cherry "$base" "refs/heads/$b") == *+* ]] || return 0
   echo "branch $b is not merged"
+}
+
+# The first ref, short name, other than branch $1 and its own upstream, that
+# holds the branch's tip, or nothing. A deleted upstream is not proof: the
+# remote branch may have gone without being merged. The work is safe only if
+# another ref still holds its tip. The branch's own upstream does not count: a
+# pushed branch that is still in progress is held there too, and is not
+# finished work.
+other_holder() {
+  local r up
+  up=$(git -C "$main" for-each-ref --format='%(upstream)' "refs/heads/$1")
+  while read -r r; do
+    [[ $r != "refs/heads/$1" && $r != "$up" ]] && { git -C "$main" rev-parse --abbrev-ref "$r"; return; }
+  done < <(git -C "$main" for-each-ref --format='%(refname)' --contains "refs/heads/$1" refs/heads refs/remotes refs/tags)
+  return 0
+}
+
+# Why worktree $1, which keep_reason cleared, is safe to remove.
+safe_reason() {
+  [[ -e $1 ]] || { echo "folder gone"; return; }
+  local b r
+  if ! b=$(git -C "$1" symbolic-ref -q --short HEAD); then
+    # The base if it holds the commit, else the first other ref (origin/HEAD
+    # shortens to "origin" and names no branch, so it is skipped).
+    r=$(git -C "$main" for-each-ref --format='%(refname:short)' \
+          --contains "$(git -C "$1" rev-parse HEAD)" refs/heads refs/remotes \
+      | awk -v base="$base" '
+          $0 == base { print; found = 1; exit }
+          $0 !~ /\/HEAD$/ && $0 != "origin" && !first { first = $0 }
+          END { if (!found && first) print first }')
+    echo "detached, held by ${r:-a branch}"
+    return
+  fi
+  git -C "$main" merge-base --is-ancestor "refs/heads/$b" "$base" && { echo "merged into $base"; return; }
+  r=$(other_holder "$b")
+  [[ $r ]] && { echo "held by $r"; return; }
+  echo "merged into $base (cherry-picked)"
 }
 
 # Rescans under the account a tab here would get, lists the servers, and
@@ -561,7 +590,7 @@ if [[ $prune ]]; then
     targets=("${all[@]}")
   fi
 
-  doomed=() branches=()
+  doomed=() branches=() reasons=()
   for wt in "${targets[@]}"; do
     why=$(keep_reason "$wt")
     if [[ $why && ! ($force && ${#specs[@]} -gt 0 && $wt != "$main") ]]; then
@@ -569,6 +598,7 @@ if [[ $prune ]]; then
       continue
     fi
     doomed+=("$wt")
+    if [[ $why ]]; then reasons+=("removed by --force ($why)"); else reasons+=("$(safe_reason "$wt")"); fi
     # The branch goes too only when its work is proven safe, never on --force.
     b=
     [[ -z $why && -e $wt ]] && b=$(git -C "$wt" symbolic-ref -q --short HEAD) || true
@@ -577,7 +607,7 @@ if [[ $prune ]]; then
   ((${#doomed[@]})) || { echo "nothing to prune"; exit 0; }
 
   for i in "${!doomed[@]}"; do
-    echo "  ${doomed[$i]}${branches[$i]:+  (and branch ${branches[$i]})}"
+    echo "  ${doomed[$i]}${branches[$i]:+  (and branch ${branches[$i]})}  — ${reasons[$i]}"
   done
   if [[ -z $yes ]]; then
     [[ -t 0 ]] || die "not a terminal; rerun with --yes to remove these"
