@@ -1,3 +1,5 @@
 node_modules/
 .audit/
-docs/
+.superpowers/
+# Local-only docs that name private paths; everything else in docs/ is committed.
+docs/plans/
