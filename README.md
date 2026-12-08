@@ -112,6 +112,16 @@ See the state of the worktrees in this repo:
 desk --status
 ```
 
+Each line is one worktree: open or free, the tab's process id, the slot, its branch, how many commits it is ahead of and behind the base branch, and whether it has uncommitted changes:
+
+```
+open  48120   feature1       feat/search-filters      +3 -12    dirty
+free  -       feature2       (detached)               +0 -4     clean
+last fetch: 25 min ago
+```
+
+The base branch is `desk.base` if you set it, else the default branch. `--status` does not fetch, so the counts are as of the last fetch, shown on the last line. `?` means the base branch could not be found, and `missing` means the worktree's folder is gone.
+
 Remove the worktrees you no longer need:
 
 ```

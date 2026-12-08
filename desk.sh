@@ -2,7 +2,7 @@
 # desk.sh — colour-coded Windows Terminal tabs, one git worktree per tab.
 #
 #   desk.sh [--repo PATH] [--force] [--print] ROLE[:NAME] ...
-#   desk.sh [--repo PATH] --status
+#   desk.sh [--repo PATH] --status   slots with branch, commits ahead/behind base, clean/dirty
 #   desk.sh [--repo PATH] --init     walk this repo through its desk.* settings
 #   desk.sh [--repo PATH] --prune [--yes] [--force] [NAME|PATH ...]
 #   desk.sh --register ROLE [--color HEX] [--no-worktree] [--mcp NAME | --no-mcp]
@@ -501,13 +501,38 @@ if [[ $mcpscan ]]; then
     --scan --repo "$(cygpath -m "$main")"
 fi
 
+# One row per worktree: open or free, the tab's pid, the slot, its branch,
+# commits ahead and behind the base, and clean or dirty. Read-only: it does
+# not fetch, so ahead/behind is as of the last fetch, shown in the footer.
 if [[ $status ]]; then
   need_repo
+  base=$(base_ref)
   while read -r wt; do
     pid=$(holder "$wt")
-    if [[ $pid ]]; then printf 'open  %-7s %s\n' "$pid" "$wt"
-    else printf 'free  %-7s %s\n' - "$wt"; fi
+    state=free; [[ $pid ]] && state=open
+    if [[ ! -e $wt ]]; then
+      printf '%-5s %-7s %-14s %s\n' "$state" "${pid:--}" "$(basename "$wt")" missing
+      continue
+    fi
+    b=$(git -C "$wt" symbolic-ref -q --short HEAD || echo '(detached)')
+    ab='?'
+    if counts=$(git -C "$wt" rev-list --left-right --count "HEAD...$base" 2>/dev/null); then
+      read -r ahead behind <<< "$counts"
+      ab="+$ahead -$behind"
+    fi
+    clean=clean; [[ -z $(git -C "$wt" status --porcelain 2>/dev/null) ]] || clean=dirty
+    printf '%-5s %-7s %-14s %-24s %-9s %s\n' "$state" "${pid:--}" "$(basename "$wt")" "$b" "$ab" "$clean"
   done < <(worktrees)
+  fh=$main/.git/FETCH_HEAD
+  if [[ -f $fh ]]; then
+    mins=$(( ($(date +%s) - $(stat -c %Y "$fh")) / 60 ))
+    if ((mins < 120)); then ago="$mins min"
+    elif ((mins < 2880)); then ago="$((mins / 60)) h"
+    else ago="$((mins / 1440)) days"; fi
+    echo "last fetch: $ago ago"
+  else
+    echo "last fetch: never"
+  fi
   exit 0
 fi
 

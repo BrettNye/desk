@@ -154,19 +154,34 @@ test('the same name twice in one run is refused', () => {
   assert.match(r.err, /x is already open in a tab in this run/);
 });
 
-test('--status marks held worktrees open and the rest free', async () => {
+test('--status shows slot, branch, ahead/behind, state and the open tab', async () => {
   const { repo, pool } = fixture();
-  assert.equal(desk(repo, '--print', 'bug', 'spec').code, 0);
+  assert.equal(desk(repo, '--print', 'bug', 'feature:topic').code, 0);
+  git(join(pool, 'topic'), 'commit', '-q', '--allow-empty', '-m', 'one');
+  writeFileSync(join(pool, 'bug1', 'scratch.txt'), 'x\n');
   const { pid, stop } = await liveBash();
   try {
     lock(join(pool, 'bug1'), pid);
     const r = desk(repo, '--status');
     assert.equal(r.code, 0, r.err);
-    assert.match(r.out, new RegExp(`open  ${pid}\\s+\\S*app\\.desk/bug1`));
-    assert.match(r.out, /free  -\s+\S*app\.desk\/spec1/);
+    assert.match(r.out, new RegExp(`^open  ${pid}\\s+bug1\\s+\\(detached\\)\\s+\\+0 -0\\s+dirty$`, 'm'));
+    assert.match(r.out, /^free  -\s+topic\s+topic\s+\+1 -0\s+clean$/m);
+    assert.match(r.out, /^free  -\s+app\s+trunk\s+\+0 -0\s+clean$/m);
+    assert.match(r.out, /^last fetch: /m);
   } finally {
     stop();
   }
+});
+
+test('--status prints ? when the base does not resolve, and missing for a deleted folder', () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'bug', 'spec').code, 0);
+  git(repo, 'config', 'desk.base', 'origin/nope');
+  rmSync(join(pool, 'spec1'), { recursive: true, force: true });
+  const r = desk(repo, '--status');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^free  -\s+bug1\s+\(detached\)\s+\?\s+clean$/m);
+  assert.match(r.out, /^free  -\s+spec1\s+missing$/m);
 });
 
 test('--hold writes its own pid to the worktree lock and exports the role', () => {
