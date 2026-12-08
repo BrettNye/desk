@@ -12,7 +12,7 @@ const FIRST = 'Bre' + 'tt';
 
 test('shipped files name no person, employer or home folder', () => {
   const files = spawnSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).stdout
-    .split('\n').filter((f) => f && !f.startsWith('docs/') && f !== 'LICENSE')
+    .split('\n').filter((f) => f && f !== 'LICENSE')
     .filter((f) => existsSync(join(root, f)));
   assert.ok(files.includes('test/shipped-files.test.mjs'));
   const hits = files.filter((f) => personalHits(readFileSync(join(root, f), 'utf8')).length);
