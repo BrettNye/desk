@@ -154,19 +154,34 @@ test('the same name twice in one run is refused', () => {
   assert.match(r.err, /x is already open in a tab in this run/);
 });
 
-test('--status marks held worktrees open and the rest free', async () => {
+test('--status shows slot, branch, ahead/behind, state and the open tab', async () => {
   const { repo, pool } = fixture();
-  assert.equal(desk(repo, '--print', 'bug', 'spec').code, 0);
+  assert.equal(desk(repo, '--print', 'bug', 'feature:topic').code, 0);
+  git(join(pool, 'topic'), 'commit', '-q', '--allow-empty', '-m', 'one');
+  writeFileSync(join(pool, 'bug1', 'scratch.txt'), 'x\n');
   const { pid, stop } = await liveBash();
   try {
     lock(join(pool, 'bug1'), pid);
     const r = desk(repo, '--status');
     assert.equal(r.code, 0, r.err);
-    assert.match(r.out, new RegExp(`open  ${pid}\\s+\\S*app\\.desk/bug1`));
-    assert.match(r.out, /free  -\s+\S*app\.desk\/spec1/);
+    assert.match(r.out, new RegExp(`^open  ${pid}\\s+bug1\\s+\\(detached\\)\\s+\\+0 -0\\s+dirty$`, 'm'));
+    assert.match(r.out, /^free  -\s+topic\s+topic\s+\+1 -0\s+clean$/m);
+    assert.match(r.out, /^free  -\s+app\s+trunk\s+\+0 -0\s+clean$/m);
+    assert.match(r.out, /^last fetch: /m);
   } finally {
     stop();
   }
+});
+
+test('--status prints ? when the base does not resolve, and missing for a deleted folder', () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'bug', 'spec').code, 0);
+  git(repo, 'config', 'desk.base', 'origin/nope');
+  rmSync(join(pool, 'spec1'), { recursive: true, force: true });
+  const r = desk(repo, '--status');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^free  -\s+bug1\s+\(detached\)\s+\?\s+clean$/m);
+  assert.match(r.out, /^free  -\s+spec1\s+missing$/m);
 });
 
 test('--hold writes its own pid to the worktree lock and exports the role', () => {
@@ -298,6 +313,22 @@ test('a branch whose upstream is gone is pruned when another ref still holds its
   assert.equal(r.code, 0, r.err);
   assert.ok(!existsSync(join(pool, 'shipped')));
   assert.ok(!branches(repo).includes('shipped'));
+  assert.match(r.out, /— held by origin\/archive\/shipped$/m);
+});
+
+test('--prune lists why each removal is safe', () => {
+  const { repo } = pruneFixture();
+  const r = desk(repo, '--prune', '--yes');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /spec1 +— detached, held by origin\/trunk$/m);
+  assert.match(r.out, /done +\(and branch done\) +— merged into origin\/trunk$/m);
+});
+
+test('a forced removal says it was forced and what it overrode', () => {
+  const { repo } = pruneFixture();
+  const r = desk(repo, '--prune', '--yes', '--force', 'wip');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /wip +— removed by --force \(branch wip is not merged\)$/m);
 });
 
 test('--prune leaves a worktree open in a tab alone', async () => {
@@ -1114,4 +1145,50 @@ test('--help lists --wt-profile', () => {
   const r = spawnSync(BASH, [SCRIPT, '--help'], { encoding: 'utf8', env: deskEnv() });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /--wt-profile/);
+});
+
+test('--doctor checks the repo and exits 1 when its base does not resolve', () => {
+  const { repo } = fixture();
+  let r = desk(repo, '--doctor');
+  assert.match(r.out, /^ok +desk\.base/m, r.err);
+  assert.match(r.out, /^ok +git/m);
+  git(repo, 'config', 'desk.base', 'origin/nope');
+  r = desk(repo, '--doctor');
+  assert.equal(r.code, 1);
+  assert.match(r.out, /^FAIL +desk\.base/m);
+});
+
+test('--doctor outside a repo runs the machine checks only', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'desk-norepo-'));
+  roots.push(dir);
+  const r = desk(dir, '--doctor');
+  assert.doesNotMatch(r.err, /not a git repo/);
+  assert.match(r.out, /^\w+ +git/m);
+  assert.doesNotMatch(r.out, /desk\.base/);
+});
+
+test('--status prints ? in a repo with no origin and no desk.base, not a slot against itself', () => {
+  const root = mkdtempSync(join(tmpdir(), 'desk-local-'));
+  roots.push(root);
+  const repo = join(root, 'app');
+  mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'trunk');
+  git(repo, 'config', 'user.name', 't');
+  git(repo, 'config', 'user.email', 't@t');
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
+  assert.equal(desk(repo, '--print', 'feature:topic').code, 0);
+  git(join(root, 'app.desk', 'topic'), 'commit', '-q', '--allow-empty', '-m', 'one');
+  const r = desk(repo, '--status');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^free  -\s+topic\s+topic\s+\?\s+clean$/m);
+});
+
+test('--status counts a fetch run inside a slot as the last fetch', () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'bug').code, 0);
+  rmSync(join(repo, '.git', 'FETCH_HEAD'), { force: true });
+  git(join(pool, 'bug1'), 'fetch', '-q', 'origin');
+  const r = desk(repo, '--status');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^last fetch: \d+ min ago$/m);
 });

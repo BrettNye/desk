@@ -2,8 +2,9 @@
 # desk.sh — colour-coded Windows Terminal tabs, one git worktree per tab.
 #
 #   desk.sh [--repo PATH] [--force] [--print] ROLE[:NAME] ...
-#   desk.sh [--repo PATH] --status
+#   desk.sh [--repo PATH] --status   slots with branch, commits ahead/behind base, clean/dirty
 #   desk.sh [--repo PATH] --init     walk this repo through its desk.* settings
+#   desk.sh [--repo PATH] --doctor   check tools, accounts, MCP profiles and this repo's settings
 #   desk.sh [--repo PATH] --prune [--yes] [--force] [NAME|PATH ...]
 #   desk.sh --register ROLE [--color HEX] [--no-worktree] [--mcp NAME | --no-mcp]
 #   desk.sh --unregister ROLE
@@ -217,7 +218,7 @@ holder() {
 }
 
 repo=. force= print= status= prune= yes= register= color= nowt= unregister= roles=
-group= list= groups= ungroup= mcp= nomcp= mcpprofiles= mcpscan= init=
+group= list= groups= ungroup= mcp= nomcp= mcpprofiles= mcpscan= init= doctor=
 specs=()
 while (($#)); do
   case $1 in
@@ -226,6 +227,7 @@ while (($#)); do
     --print) print=1; shift ;;
     --status) status=1; shift ;;
     --init) init=1; shift ;;
+    --doctor) doctor=1; shift ;;
     --prune) prune=1; shift ;;
     --yes) yes=1; shift ;;
     --register) register=${2:?--register needs a role name}; shift 2 ;;
@@ -479,17 +481,46 @@ keep_reason() {
   why=$(unsafe "$1"); [[ $why ]] && { echo "$why"; return; }
   b=$(git -C "$1" symbolic-ref -q --short HEAD) || return 0
   git -C "$main" merge-base --is-ancestor "refs/heads/$b" "$base" && return
-  # A deleted upstream is not proof: the remote branch may have gone without
-  # being merged. The work is safe only if another ref still holds its tip.
-  # The branch's own upstream does not count: a pushed branch that is still in
-  # progress is held there too, and is not finished work.
-  local r up
-  up=$(git -C "$main" for-each-ref --format='%(upstream)' "refs/heads/$b")
-  while read -r r; do
-    [[ $r != "refs/heads/$b" && $r != "$up" ]] && return
-  done < <(git -C "$main" for-each-ref --format='%(refname)' --contains "refs/heads/$b" refs/heads refs/remotes refs/tags)
+  [[ $(other_holder "$b") ]] && return
   [[ $(git -C "$main" cherry "$base" "refs/heads/$b") == *+* ]] || return 0
   echo "branch $b is not merged"
+}
+
+# The first ref, short name, other than branch $1 and its own upstream, that
+# holds the branch's tip, or nothing. A deleted upstream is not proof: the
+# remote branch may have gone without being merged. The work is safe only if
+# another ref still holds its tip. The branch's own upstream does not count: a
+# pushed branch that is still in progress is held there too, and is not
+# finished work.
+other_holder() {
+  local r up
+  up=$(git -C "$main" for-each-ref --format='%(upstream)' "refs/heads/$1")
+  while read -r r; do
+    [[ $r != "refs/heads/$1" && $r != "$up" ]] && { git -C "$main" rev-parse --abbrev-ref "$r"; return; }
+  done < <(git -C "$main" for-each-ref --format='%(refname)' --contains "refs/heads/$1" refs/heads refs/remotes refs/tags)
+  return 0
+}
+
+# Why worktree $1, which keep_reason cleared, is safe to remove.
+safe_reason() {
+  [[ -e $1 ]] || { echo "folder gone"; return; }
+  local b r
+  if ! b=$(git -C "$1" symbolic-ref -q --short HEAD); then
+    # The base if it holds the commit, else the first other ref (origin/HEAD
+    # shortens to "origin" and names no branch, so it is skipped).
+    r=$(git -C "$main" for-each-ref --format='%(refname:short)' \
+          --contains "$(git -C "$1" rev-parse HEAD)" refs/heads refs/remotes \
+      | awk -v base="$base" '
+          $0 == base { print; found = 1; exit }
+          $0 !~ /\/HEAD$/ && $0 != "origin" && !first { first = $0 }
+          END { if (!found && first) print first }')
+    echo "detached, held by ${r:-a branch}"
+    return
+  fi
+  git -C "$main" merge-base --is-ancestor "refs/heads/$b" "$base" && { echo "merged into $base"; return; }
+  r=$(other_holder "$b")
+  [[ $r ]] && { echo "held by $r"; return; }
+  echo "merged into $base (cherry-picked)"
 }
 
 # Rescans under the account a tab here would get, lists the servers, and
@@ -501,13 +532,65 @@ if [[ $mcpscan ]]; then
     --scan --repo "$(cygpath -m "$main")"
 fi
 
+# Read-only checks of the machine, then of the repo when run inside one; exits 1
+# on any FAIL. lib/doctor.mjs does the checking; this gathers what it checks.
+if [[ $doctor ]]; then
+  args=(--mcp-dir "$(cygpath -m "$MCP_DIR")" --wt-profile-file "$(cygpath -m "$WT_PROFILE_FILE")")
+  for r in "${!MCP[@]}"; do args+=(--role "$r=${MCP[$r]}"); done
+  if [[ $main ]]; then
+    args+=(--repo "$(cygpath -m "$main")" --base "$(base_ref)")
+    while read -r f; do
+      f=${f%$'\r'}
+      [[ $f ]] && args+=(--copy "$f")
+    done < <(git -C "$main" config --get-all desk.copy || true)
+    m=$(setting mcp); [[ $m ]] && args+=(--mcp "$m")
+  fi
+  exec node "$(cygpath -m "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib/doctor.mjs")" "${args[@]}"
+fi
+
+# One row per worktree: open or free, the tab's pid, the slot, its branch,
+# commits ahead and behind the base, and clean or dirty. Read-only: it does
+# not fetch, so ahead/behind is as of the last fetch, shown in the footer.
 if [[ $status ]]; then
   need_repo
+  base=$(base_ref)
+  # Resolved once, in the main checkout: HEAD (no origin, no desk.base) would
+  # mean each slot's own HEAD, so it counts as no base at all.
+  bsha=
+  [[ $base != HEAD ]] && bsha=$(git -C "$main" rev-parse -q --verify "$base^{commit}" 2>/dev/null || true)
   while read -r wt; do
     pid=$(holder "$wt")
-    if [[ $pid ]]; then printf 'open  %-7s %s\n' "$pid" "$wt"
-    else printf 'free  %-7s %s\n' - "$wt"; fi
+    state=free; [[ $pid ]] && state=open
+    if [[ ! -e $wt ]]; then
+      printf '%-5s %-7s %-14s %s\n' "$state" "${pid:--}" "$(basename "$wt")" missing
+      continue
+    fi
+    b=$(git -C "$wt" symbolic-ref -q --short HEAD || echo '(detached)')
+    ab='?'
+    if [[ $bsha ]] && counts=$(git -C "$wt" rev-list --left-right --count "HEAD...$bsha" 2>/dev/null); then
+      read -r ahead behind <<< "$counts"
+      ab="+$ahead -$behind"
+    fi
+    clean=clean; [[ -z $(git -C "$wt" status --porcelain 2>/dev/null) ]] || clean=dirty
+    printf '%-5s %-7s %-14s %-24s %-9s %s\n' "$state" "${pid:--}" "$(basename "$wt")" "$b" "$ab" "$clean"
   done < <(worktrees)
+  # Each worktree has its own FETCH_HEAD, and slots are where people fetch,
+  # so the newest of them all is the last fetch.
+  common=$(upath "$(git -C "$main" rev-parse --path-format=absolute --git-common-dir)")
+  newest=0
+  for fh in "$common/FETCH_HEAD" "$common"/worktrees/*/FETCH_HEAD; do
+    [[ -f $fh ]] || continue
+    t=$(stat -c %Y "$fh"); ((t > newest)) && newest=$t
+  done
+  if ((newest)); then
+    mins=$(( ($(date +%s) - newest) / 60 ))
+    if ((mins < 120)); then ago="$mins min"
+    elif ((mins < 2880)); then ago="$((mins / 60)) h"
+    else ago="$((mins / 1440)) days"; fi
+    echo "last fetch: $ago ago"
+  else
+    echo "last fetch: never"
+  fi
   exit 0
 fi
 
@@ -536,7 +619,7 @@ if [[ $prune ]]; then
     targets=("${all[@]}")
   fi
 
-  doomed=() branches=()
+  doomed=() branches=() reasons=()
   for wt in "${targets[@]}"; do
     why=$(keep_reason "$wt")
     if [[ $why && ! ($force && ${#specs[@]} -gt 0 && $wt != "$main") ]]; then
@@ -544,6 +627,7 @@ if [[ $prune ]]; then
       continue
     fi
     doomed+=("$wt")
+    if [[ $why ]]; then reasons+=("removed by --force ($why)"); else reasons+=("$(safe_reason "$wt")"); fi
     # The branch goes too only when its work is proven safe, never on --force.
     b=
     [[ -z $why && -e $wt ]] && b=$(git -C "$wt" symbolic-ref -q --short HEAD) || true
@@ -552,7 +636,7 @@ if [[ $prune ]]; then
   ((${#doomed[@]})) || { echo "nothing to prune"; exit 0; }
 
   for i in "${!doomed[@]}"; do
-    echo "  ${doomed[$i]}${branches[$i]:+  (and branch ${branches[$i]})}"
+    echo "  ${doomed[$i]}${branches[$i]:+  (and branch ${branches[$i]})}  — ${reasons[$i]}"
   done
   if [[ -z $yes ]]; then
     [[ -t 0 ]] || die "not a terminal; rerun with --yes to remove these"

@@ -65,6 +65,18 @@ Accepted settings are written to the repo's local git config, so they stay with 
 
 Last, desk asks for a Windows Terminal profile for the tabs, if you have not saved one yet. Leave it blank to keep the default profile.
 
+## desk --doctor
+
+If something does not work, run this first, in a repo or anywhere else:
+
+```
+desk --doctor
+```
+
+It checks what desk needs and prints one line per check: `ok`, `warn` or `FAIL`. It checks that git, Windows Terminal (`wt.exe`), Node 22 or later and `claude` are installed, that your `contexts.json` reads and each account folder in it exists, that every MCP profile a role uses exists, and that your saved Windows Terminal profile exists. Inside a repo it also checks the repo's desk settings: that the base branch exists and that each `desk.copy` file is in the main checkout.
+
+It changes nothing. It exits with 1 if any check is `FAIL`, so a script can use it.
+
 ## Roles and groups
 
 A role sets the colour of a tab. The built-in roles are `spec`, `feature` and `bug`.
@@ -112,13 +124,23 @@ See the state of the worktrees in this repo:
 desk --status
 ```
 
+Each line is one worktree: open or free, the tab's process id, the slot, its branch, how many commits it is ahead of and behind the base branch, and whether it has uncommitted changes:
+
+```
+open  48120   feature1       feat/search-filters      +3 -12    dirty
+free  -       feature2       (detached)               +0 -4     clean
+last fetch: 25 min ago
+```
+
+The base branch is `desk.base` if you set it, else the default branch. `--status` does not fetch, so the counts are as of the last fetch, shown on the last line. `?` means the base branch could not be found, and `missing` means the worktree's folder is gone.
+
 Remove the worktrees you no longer need:
 
 ```
 desk --prune
 ```
 
-`--prune` lists the worktrees it would remove and asks first. It only removes worktrees that are closed, have no changes, and whose work is safe: merged into the default branch, or still held by another branch, remote branch or tag. A branch whose remote branch was deleted is not enough: if its commits are nowhere else, it stays until you remove it by name with `--force` (its branch is kept even then). Add `--yes` to skip the question.
+`--prune` lists the worktrees it would remove and asks first. It only removes worktrees that are closed, have no changes, and whose work is safe: merged into the default branch, or still held by another branch, remote branch or tag. A branch whose remote branch was deleted is not enough: if its commits are nowhere else, it stays until you remove it by name with `--force` (its branch is kept even then). Add `--yes` to skip the question. Each worktree in the list says why it is safe to remove: merged into the base branch, held by another branch or tag, or removed by `--force`.
 
 desk also lists the open tabs in `~/.config/desk/tabs`, one file per open tab.
 
@@ -218,6 +240,8 @@ CLAUDE_CONFIG_DIR=~/.claude-work claude -p "Fix the failing test in test/parse.t
 ```
 
 ## Troubleshooting
+
+Run `desk --doctor` first: it names most setup problems.
 
 **`desk: Git Bash not found`**
 
