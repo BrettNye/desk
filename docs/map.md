@@ -36,6 +36,8 @@ How `desk.sh` and `lib/` talk: [`boundaries/desk-sh-and-lib.md`](boundaries/desk
 |---|---|
 | `superpowers/specs/2026-12-08-status-doctor-prune-design.md` | approved |
 | `superpowers/plans/2026-12-08-status-doctor-prune.md` | approved |
+| `superpowers/specs/2026-12-08-prompt-handoff-design.md` | approved |
+| `superpowers/plans/2026-12-08-prompt-handoff.md` | approved |
 
 The design and plan that extracted desk into this repo (2026-12-07) stay in the maintainer's private history:
 they name private paths. `docs/plans/` is gitignored for such local-only files.
