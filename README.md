@@ -118,7 +118,7 @@ Remove the worktrees you no longer need:
 desk --prune
 ```
 
-`--prune` lists the worktrees it would remove and asks first. It only removes worktrees that are closed, have no changes, and whose work is safe: merged into the default branch, or on a branch whose upstream is gone. Add `--yes` to skip the question.
+`--prune` lists the worktrees it would remove and asks first. It only removes worktrees that are closed, have no changes, and whose work is safe: merged into the default branch, or still held by another branch, remote branch or tag. A branch whose remote branch was deleted is not enough: if its commits are nowhere else, it stays until you remove it by name with `--force` (its branch is kept even then). Add `--yes` to skip the question.
 
 desk also lists the open tabs in `~/.config/desk/tabs`, one file per open tab.
 
