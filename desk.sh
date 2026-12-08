@@ -554,6 +554,10 @@ fi
 if [[ $status ]]; then
   need_repo
   base=$(base_ref)
+  # Resolved once, in the main checkout: HEAD (no origin, no desk.base) would
+  # mean each slot's own HEAD, so it counts as no base at all.
+  bsha=
+  [[ $base != HEAD ]] && bsha=$(git -C "$main" rev-parse -q --verify "$base^{commit}" 2>/dev/null || true)
   while read -r wt; do
     pid=$(holder "$wt")
     state=free; [[ $pid ]] && state=open
@@ -563,16 +567,23 @@ if [[ $status ]]; then
     fi
     b=$(git -C "$wt" symbolic-ref -q --short HEAD || echo '(detached)')
     ab='?'
-    if counts=$(git -C "$wt" rev-list --left-right --count "HEAD...$base" 2>/dev/null); then
+    if [[ $bsha ]] && counts=$(git -C "$wt" rev-list --left-right --count "HEAD...$bsha" 2>/dev/null); then
       read -r ahead behind <<< "$counts"
       ab="+$ahead -$behind"
     fi
     clean=clean; [[ -z $(git -C "$wt" status --porcelain 2>/dev/null) ]] || clean=dirty
     printf '%-5s %-7s %-14s %-24s %-9s %s\n' "$state" "${pid:--}" "$(basename "$wt")" "$b" "$ab" "$clean"
   done < <(worktrees)
-  fh=$main/.git/FETCH_HEAD
-  if [[ -f $fh ]]; then
-    mins=$(( ($(date +%s) - $(stat -c %Y "$fh")) / 60 ))
+  # Each worktree has its own FETCH_HEAD, and slots are where people fetch,
+  # so the newest of them all is the last fetch.
+  common=$(upath "$(git -C "$main" rev-parse --path-format=absolute --git-common-dir)")
+  newest=0
+  for fh in "$common/FETCH_HEAD" "$common"/worktrees/*/FETCH_HEAD; do
+    [[ -f $fh ]] || continue
+    t=$(stat -c %Y "$fh"); ((t > newest)) && newest=$t
+  done
+  if ((newest)); then
+    mins=$(( ($(date +%s) - newest) / 60 ))
     if ((mins < 120)); then ago="$mins min"
     elif ((mins < 2880)); then ago="$((mins / 60)) h"
     else ago="$((mins / 1440)) days"; fi

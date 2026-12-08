@@ -1166,3 +1166,29 @@ test('--doctor outside a repo runs the machine checks only', () => {
   assert.match(r.out, /^\w+ +git/m);
   assert.doesNotMatch(r.out, /desk\.base/);
 });
+
+test('--status prints ? in a repo with no origin and no desk.base, not a slot against itself', () => {
+  const root = mkdtempSync(join(tmpdir(), 'desk-local-'));
+  roots.push(root);
+  const repo = join(root, 'app');
+  mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'trunk');
+  git(repo, 'config', 'user.name', 't');
+  git(repo, 'config', 'user.email', 't@t');
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
+  assert.equal(desk(repo, '--print', 'feature:topic').code, 0);
+  git(join(root, 'app.desk', 'topic'), 'commit', '-q', '--allow-empty', '-m', 'one');
+  const r = desk(repo, '--status');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^free  -\s+topic\s+topic\s+\?\s+clean$/m);
+});
+
+test('--status counts a fetch run inside a slot as the last fetch', () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'bug').code, 0);
+  rmSync(join(repo, '.git', 'FETCH_HEAD'), { force: true });
+  git(join(pool, 'bug1'), 'fetch', '-q', 'origin');
+  const r = desk(repo, '--status');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^last fetch: \d+ min ago$/m);
+});
