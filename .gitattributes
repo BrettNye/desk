@@ -1,0 +1,5 @@
+desk.sh text eol=lf
+*.mjs text eol=lf
+*.cmd text eol=crlf
+docs/**/*.md text eol=lf
+desk text eol=lf

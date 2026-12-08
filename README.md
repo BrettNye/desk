@@ -1,0 +1,233 @@
+# desk
+
+Coloured Windows Terminal tabs, one git worktree per tab. Run several Claude Code sessions on one repo without them stepping on each other.
+
+## Install
+
+You need:
+
+- Windows 11
+- Windows Terminal
+- Git for Windows
+- Node 22 or later
+
+Clone desk into your home folder. In PowerShell or Git Bash:
+
+```powershell
+cd ~
+git clone https://github.com/BrettNye/desk.git desk
+```
+
+In cmd, use this instead:
+
+```cmd
+cd %USERPROFILE%
+git clone https://github.com/BrettNye/desk.git desk
+```
+
+Then add the `desk` folder to your PATH, for example `C:\Users\someone\desk`. Open a new window after you change PATH.
+
+After that, `desk` works in PowerShell and cmd (it runs `desk.cmd`), and in Git Bash (it runs `desk`).
+
+## First run
+
+Go to a git repo and run:
+
+```
+desk feature
+```
+
+desk opens a new Windows Terminal tab with its own git worktree. The worktree is a separate folder with its own checkout of the repo, so one Claude session does not touch another's files.
+
+Each tab uses a slot. A slot is a folder named `<repo>.desk/feature1`, next to your repo. The first `desk feature` takes `feature1`, the next one takes `feature2`, and so on.
+
+When you close the tab, its slot is free again. Run `desk feature` once more and it reuses that slot.
+
+## desk --init
+
+Run this inside a repo to set its desk settings:
+
+```
+desk --init
+```
+
+It first prints the current settings and the base branch. If `claude` is installed, it asks:
+
+```
+Let claude read this repo and suggest settings? [y/N]
+```
+
+Answer `y` to get suggestions. Claude only reads files in the repo. The run uses your own Claude account, the same one you use for everything else.
+
+For each suggestion you can choose `a` (accept), `e` (edit) or `s` (skip). The suggestions cover `desk.copy`, `desk.setup` and `desk.base`.
+
+Accepted settings are written to the repo's local git config, so they stay with that repo and nowhere else. Run `git config --local --list` to see them.
+
+Last, desk asks for a Windows Terminal profile for the tabs, if you have not saved one yet. Leave it blank to keep the default profile.
+
+## Roles and groups
+
+A role sets the colour of a tab. The built-in roles are `spec`, `feature` and `bug`.
+
+Open a role with its name, and add stars for more tabs of that role:
+
+```
+desk "spec,feature**,bug"
+```
+
+That opens one spec tab, three feature tabs and one bug tab. Keep the list in quotes, so Git Bash does not read the stars as wildcards.
+
+To see the roles you have, run:
+
+```
+desk --roles
+```
+
+To add your own role, give it a colour:
+
+```
+desk --register review --color 16A085
+```
+
+To save a set of roles as a group, then open the group later:
+
+```
+desk --group weekly --roles "spec,feature**,bug"
+desk --group weekly
+```
+
+Add `--print` to see the `wt` command desk would run, without opening the tabs:
+
+```
+desk --print feature
+```
+
+`desk --groups` lists the saved groups. `desk --ungroup NAME` removes one.
+
+## Cleaning up
+
+See the state of the worktrees in this repo:
+
+```
+desk --status
+```
+
+Remove the worktrees you no longer need:
+
+```
+desk --prune
+```
+
+`--prune` lists the worktrees it would remove and asks first. It only removes worktrees that are closed, have no changes, and whose work is safe: merged into the default branch, or on a branch whose upstream is gone. Add `--yes` to skip the question.
+
+desk also lists the open tabs in `~/.config/desk/tabs`, one file per open tab.
+
+## Windows Terminal profile
+
+By default the tabs use your default Windows Terminal profile. To choose another profile for all desk tabs, save its name:
+
+```
+desk --wt-profile "Ubuntu"
+```
+
+To go back to the default profile, clear it with an empty name. Run this one from cmd or Git Bash, not PowerShell, which drops the empty name:
+
+```cmd
+desk --wt-profile ""
+```
+
+## Several Claude accounts
+
+If you use more than one Claude account, desk can open each repo on the right one. You list the repo folders and the account folder for each set of repos in a `contexts.json` file.
+
+Put this in `~/.config/desk/contexts.json`:
+
+```json
+{
+  "contexts": [
+    { "name": "work", "paths": ["~/work"], "account": "~/.claude-work" },
+    { "name": "home", "paths": ["~/personal"], "account": "~/.claude-home" }
+  ]
+}
+```
+
+Each repo under `~/work` opens Claude on the `~/.claude-work` account. Each repo under `~/personal` opens on `~/.claude-home`. A repo under no context uses the account your shell already has.
+
+To keep the file somewhere else, set `DESK_CONTEXTS` to its path. In cmd:
+
+```cmd
+set DESK_CONTEXTS=%USERPROFILE%\desk-contexts.json
+```
+
+In PowerShell:
+
+```powershell
+$env:DESK_CONTEXTS = "$HOME\desk-contexts.json"
+```
+
+When `DESK_CONTEXTS` is set, desk uses that file, even if the file is missing. If the file is missing, desk treats it as having no contexts.
+
+## MCP profiles
+
+An MCP profile is a list of the MCP servers a tab keeps. Each profile is a file named `<name>.json` in `~/.config/desk/mcp`. A tab that has a profile runs claude with only the servers the profile keeps.
+
+To see your profiles and which roles use each one:
+
+```
+desk --mcp-profiles
+```
+
+To attach a profile to a role when you register it:
+
+```
+desk --register feature --mcp work-tools
+```
+
+To list the MCP servers for the current repo again, after you add or remove one:
+
+```
+desk --mcp-scan
+```
+
+## Running Claude headless in a worktree
+
+This is a recipe, not a desk command. Use it when you want a one-off `claude -p` job, such as a review or a fix pass, to run in a desk slot. It works the way desk's own automation does.
+
+Some points, and why:
+
+- Run it from the slot (`cd <repo>.desk/feature1`) and set `CLAUDE_CONFIG_DIR` to the account folder the repo's context names. The job then sees the same settings and skills as the tab.
+- Turn off MCP servers with `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`. Each server starts for every session, and a headless job rarely needs one. This also cuts the tokens used at start-up.
+- For a read-only job, such as a review, allow only the read tools with `--tools Read,Glob,Grep`.
+- For a job that edits files, use `--permission-mode acceptEdits --allowedTools Bash,Edit,Write,Read`. It runs without asking you, and the settings hooks still run, so their denials still count. Do not use `--dangerously-skip-permissions`, because it drops every permission rule. Do not use `--bare`, because it skips the settings hooks.
+- Add `--output-format json` when a script will read the result.
+- Put the prompt straight after `-p`. The flags `--tools`, `--allowedTools` and `--mcp-config` take several values, so they would take a prompt that came after them.
+- From Git Bash, a prompt that starts with `/` (a skill name) gets rewritten into a Windows path. Put `MSYS_NO_PATHCONV=1` in front of the command to stop that.
+
+A read-only review:
+
+```bash
+cd ~/work/myrepo.desk/feature1
+CLAUDE_CONFIG_DIR=~/.claude-work claude -p "Review the changes on this branch against main. List problems only." --strict-mcp-config --mcp-config '{"mcpServers":{}}' --tools Read,Glob,Grep --output-format json
+```
+
+A fix pass that edits files:
+
+```bash
+cd ~/work/myrepo.desk/feature1
+CLAUDE_CONFIG_DIR=~/.claude-work claude -p "Fix the failing test in test/parse.test.mjs and run it." --strict-mcp-config --mcp-config '{"mcpServers":{}}' --permission-mode acceptEdits --allowedTools Bash,Edit,Write,Read --output-format json
+```
+
+## Troubleshooting
+
+**`desk: Git Bash not found`**
+
+desk needs Git Bash, which comes with Git for Windows. Either:
+
+- Install Git for Windows from https://git-scm.com, then open a new window, or
+- Point desk at your Git Bash yourself. Run this in PowerShell, using the path to your own `bash.exe`:
+
+  ```
+  setx DESK_BASH "C:\Program Files\Git\bin\bash.exe"
+  ```
+
+  Then open a new window.
