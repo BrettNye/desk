@@ -6,7 +6,7 @@ Where everything is. A doc or file missing from here is a bug: add it.
 
 | Path | What it is |
 |---|---|
-| `desk.sh` | The tool: option parsing, slots and worktrees, tab locks, roles and groups, `--status`, `--prune`, and the `--hold` side that runs inside each new tab. The header comment is the full reference and `--help` prints it. |
+| `desk.sh` | The tool: option parsing, slots and worktrees, tab locks, roles and groups, prompt handoff and `--here`, `--status`, `--prune`, and the `--hold` side that runs inside each new tab. The header comment is the full reference and `--help` prints it. |
 | `desk`, `desk.cmd` | Launchers: `desk` for Git Bash, `desk.cmd` for PowerShell and cmd (finds Git Bash, or `DESK_BASH`). |
 | `lib/contexts.mjs` | Reads the contexts file (`DESK_CONTEXTS`, `~/.config/desk/contexts.json`, older `deskd.json`) and picks the context for a repo. |
 | `lib/tab-context.mjs` | CLI `desk.sh` calls per tab: resolves the account, writes the MCP deny-list settings file; `--scan` for `--mcp-scan`. |
@@ -36,6 +36,8 @@ How `desk.sh` and `lib/` talk: [`boundaries/desk-sh-and-lib.md`](boundaries/desk
 |---|---|
 | `superpowers/specs/2026-12-08-status-doctor-prune-design.md` | approved |
 | `superpowers/plans/2026-12-08-status-doctor-prune.md` | approved |
+| `superpowers/specs/2026-12-08-prompt-handoff-design.md` | approved |
+| `superpowers/plans/2026-12-08-prompt-handoff.md` | approved |
 
 The design and plan that extracted desk into this repo (2026-12-07) stay in the maintainer's private history:
 they name private paths. `docs/plans/` is gitignored for such local-only files.

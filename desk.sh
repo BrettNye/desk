@@ -2,6 +2,8 @@
 # desk.sh — colour-coded Windows Terminal tabs, one git worktree per tab.
 #
 #   desk.sh [--repo PATH] [--force] [--print] ROLE[:NAME] ...
+#   desk.sh [--repo PATH] [--force] [--print] (--prompt TEXT | --prompt-file FILE) ROLE[:NAME]
+#   desk.sh [--force] [--print] --here [--prompt TEXT | --prompt-file FILE]
 #   desk.sh [--repo PATH] --status   slots with branch, commits ahead/behind base, clean/dirty
 #   desk.sh [--repo PATH] --init     walk this repo through its desk.* settings
 #   desk.sh [--repo PATH] --doctor   check tools, accounts, MCP profiles and this repo's settings
@@ -42,8 +44,19 @@
 # <repo>.desk/NAME on branch NAME. A slot is taken while the tab that opened
 # it is alive: that tab's shell pid sits in <git-dir>/desk.lock. A taken
 # NAME is refused unless --force. --print prepares the worktrees but prints
-# the wt command instead of running it. Each repo gets its own window, so a
-# rerun adds tabs to it.
+# the wt command instead of running it. --prompt or --prompt-file hands the
+# new tab a brief. It opens one tab only, and the brief must not be empty. desk
+# copies the brief at once to $DESK_PROMPTS (else ~/.config/desk/prompts), so
+# the file may change afterwards. The tab starts claude on it after the usual
+# setup and returns to the shell when claude exits. Each repo gets its own window, so a rerun adds tabs to it.
+#
+# --here, run from inside a desk tab, opens a new tab on that tab's own role
+# and worktree, untouched (no copy, setup or checkout), for a fresh session
+# on a brief; it takes no roles, and refuses a worktree another live tab holds
+# unless --force. It runs only from a desk tab. From a tab opened by an older
+# version of desk (no DESK_TAB), or when another open tab holds the worktree,
+# add --force. A tab that has a worktree lock has DESK_TAB, the pid in
+# desk.lock; --no-worktree tabs write no lock.
 #
 # --prune removes worktrees that are closed, clean, and whose work is safe:
 # merged into the default branch, or held by another branch, remote branch or
@@ -97,7 +110,7 @@ warn() { echo "desk: $*" >&2; }
 upath() { cygpath -u "$1"; }
 
 # Runs inside the new tab: --hold ROLE COLOR TEXT [lock] [setup]
-# [account=PATH] [mcp=FILE]. exec keeps the pid, so the lock stays valid for
+# [account=PATH] [mcp=FILE] [prompt=FILE]. exec keeps the pid, so the lock stays valid for
 # the life of the interactive shell and goes stale on its own when it exits.
 # The prompt draws the role as a segment in DESK_COLOR, the tab's own colour,
 # with its label in DESK_TEXT. setup runs the repo's desk.setup here, in the
@@ -105,15 +118,17 @@ upath() { cygpath -u "$1"; }
 # failure still opens the shell. The tokens are read one by one, so account=
 # and mcp= values may hold spaces: account= becomes CLAUDE_CONFIG_DIR (an
 # empty one unsets it: the default account), and mcp= a settings file that
-# the claude function below passes to every session.
+# the claude function below passes to every session. prompt= names a brief
+# file: the shell first runs claude on its text, once, then stays interactive.
 if [[ ${1:-} == --hold ]]; then
-  hold_lock= hold_setup= hold_acctset= hold_account= hold_mcp=
+  hold_lock= hold_setup= hold_acctset= hold_account= hold_mcp= hold_prompt=
   for tok in "${@:5}"; do
     case $tok in
       lock) hold_lock=1 ;;
       setup) hold_setup=1 ;;
       account=*) hold_acctset=1 hold_account=${tok#account=} ;;
       mcp=*) hold_mcp=${tok#mcp=} ;;
+      prompt=*) hold_prompt=${tok#prompt=} ;;
     esac
   done
   if [[ $hold_lock ]]; then
@@ -171,7 +186,31 @@ if [[ ${1:-} == --hold ]]; then
     fi
   fi
   export DESK_ROLE=${2:-} DESK_COLOR=${3:-} DESK_TEXT=${4:-}
-  exec bash -il
+  # The pid desk.lock holds: --here compares a worktree's holder to it.
+  export DESK_TAB=$$
+  if [[ ! $hold_prompt ]]; then exec bash -il; fi
+  # An rc file that reads what bash -il reads, then starts claude on the brief
+  # before the first prompt. The quoted heredoc expands nothing here, and the
+  # brief is read with read -d '' so quotes, $(...) and trailing newlines
+  # reach claude as written.
+  export DESK_PROMPT_FILE=$hold_prompt
+  rc=$(mktemp)
+  cat > "$rc" <<'RC'
+rm -f "${BASH_SOURCE[0]}"
+[[ -r /etc/profile ]] && . /etc/profile
+for f in ~/.bash_profile ~/.bash_login ~/.profile; do
+  if [[ -r $f ]]; then . "$f"; break; fi
+done
+if [[ -r $DESK_PROMPT_FILE ]]; then
+  IFS= read -r -d '' desk_p < "$DESK_PROMPT_FILE" || true
+  MSYS_NO_PATHCONV=1 claude -- "$desk_p" || true
+  rm -f "$DESK_PROMPT_FILE"
+else
+  echo "desk: prompt file $DESK_PROMPT_FILE is unreadable; no claude started" >&2
+fi
+unset desk_p f DESK_PROMPT_FILE
+RC
+  exec bash --rcfile "$rc" -i
 fi
 
 # Registered roles, one "ROLE #RRGGBB [no-worktree] [mcp=NAME]" per line.
@@ -219,11 +258,13 @@ holder() {
 
 repo=. force= print= status= prune= yes= register= color= nowt= unregister= roles=
 group= list= groups= ungroup= mcp= nomcp= mcpprofiles= mcpscan= init= doctor=
+prompt_set= prompt_text= prompt_file= prompt_copy= here= here_dir=
 specs=()
 while (($#)); do
   case $1 in
     --repo) repo=${2:?--repo needs a path}; shift 2 ;;
     --force) force=1; shift ;;
+    --here) here=1; shift ;;
     --print) print=1; shift ;;
     --status) status=1; shift ;;
     --init) init=1; shift ;;
@@ -235,6 +276,8 @@ while (($#)); do
     --no-worktree) nowt=1; shift ;;
     --mcp) mcp=${2:?--mcp needs a profile name}; shift 2 ;;
     --no-mcp) nomcp=1; shift ;;
+    --prompt) prompt_set=1; prompt_text=${2?--prompt needs text}; shift 2 ;;
+    --prompt-file) prompt_file=${2:?--prompt-file needs a path}; shift 2 ;;
     --mcp-profiles) mcpprofiles=1; shift ;;
     --mcp-scan) mcpscan=1; shift ;;
     --unregister) unregister=${2:?--unregister needs a role name}; shift 2 ;;
@@ -250,6 +293,15 @@ while (($#)); do
     *) specs+=("$1"); shift ;;
   esac
 done
+
+# A brief for the tab: refuse a bad one before anything is created.
+PROMPTS=${DESK_PROMPTS:-$HOME/.config/desk/prompts}
+[[ $prompt_set && $prompt_file ]] && die "use either --prompt or --prompt-file"
+[[ $prompt_set && -z $prompt_text ]] && die "--prompt is empty"
+if [[ $prompt_file ]]; then
+  [[ -f $prompt_file ]] || die "no such prompt file: $prompt_file"
+  [[ -s $prompt_file ]] || die "prompt file $prompt_file is empty"
+fi
 
 # Prints file $1 without the line keyed $2, keeping every other line.
 without() { [[ -f $1 ]] && awk -v k="$2" '$1 != k' "$1" || true; }
@@ -656,9 +708,31 @@ if [[ $prune ]]; then
   exit 0
 fi
 
+# --here hands this tab's own worktree to a fresh session: the role is the
+# tab's, the directory is the checkout it runs in. Resolved before expand so a
+# prompt counts it as the one tab, and before any worktree is touched.
+if [[ $here ]]; then
+  ((${#specs[@]} == 0)) || die "--here takes no roles"
+  [[ ${DESK_ROLE:-} ]] || die "--here runs from a desk tab (DESK_ROLE is unset)"
+  here_dir=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) || die "--here runs inside a git worktree"
+  here_dir=$(upath "$here_dir")
+  h=$(holder "$here_dir")
+  if [[ $h && $h != "${DESK_TAB:-}" && -z $force ]]; then
+    die "$here_dir is held by another tab (pid $h); --force to take it over"
+  fi
+  specs=("$DESK_ROLE")
+fi
 for s in "${specs[@]}"; do expand "$s"; done
 specs=("${expanded[@]}")
 ((${#specs[@]})) || die "no roles given (known: ${!COLOR[*]}); see --help"
+if [[ $prompt_set || $prompt_file ]]; then
+  ((${#specs[@]} == 1)) || die "--prompt opens one tab; this run opens ${#specs[@]}"
+  mkdir -p "$PROMPTS"
+  prompt_copy=$(mktemp "$PROMPTS/XXXXXXXX.md")
+  # Removed again if the run dies before it hands the tab to wt.exe.
+  trap 'rm -f "$prompt_copy"' EXIT
+  if [[ $prompt_file ]]; then cp "$prompt_file" "$prompt_copy"; else printf '%s' "$prompt_text" > "$prompt_copy"; fi
+fi
 
 # Each tab's MCP profile: the repo's desk.mcp, when set, for every role (set
 # empty, it turns profiles off), else the role's own.
@@ -722,7 +796,11 @@ for spec in "${specs[@]}"; do
   [[ ${COLOR[$role]:-} ]] || die "unknown role '$role' (known: ${!COLOR[*]})"
   hold=(--hold "$role" "${COLOR[$role]}" "$(text_on "${COLOR[$role]}")" lock)
 
-  if [[ ${NOWT[$role]:-} ]]; then
+  if [[ $here ]]; then
+    dir=$here_dir
+    title="$role: $(basename "$here_dir")"
+    if [[ ${NOWT[$role]:-} ]]; then title=$role; hold=("${hold[@]:0:4}"); fi
+  elif [[ ${NOWT[$role]:-} ]]; then
     [[ $nm ]] && die "$role opens no worktree, so it takes no :NAME"
     dir=${main:-$(realpath "$repo")}
     opened[$role]=$(( ${opened[$role]:-0} + 1 ))
@@ -778,7 +856,7 @@ for spec in "${specs[@]}"; do
     ((n > 1)) && title="$role $n"
   fi
 
-  if [[ -z ${NOWT[$role]:-} ]]; then
+  if [[ -z $here && -z ${NOWT[$role]:-} ]]; then
     claimed[$dir]=1
     copy_in "$dir"
     if [[ $fresh && $(setting setup) ]]; then hold+=(setup); fi
@@ -790,6 +868,10 @@ for spec in "${specs[@]}"; do
     hold+=("mcp=${MFILE[$p]}")
     desc="mcp $p (${MKEPT[$p]} kept, ${MBLOCKED[$p]} blocked)${ovset:+ (desk.mcp)}${MSKIP[$p]:+ · skipped ${MSKIP[$p]}}${servers_age:+ · servers ${servers_age}d old}"
   fi
+  if [[ $prompt_copy ]]; then
+    hold+=("prompt=$(cygpath -m "$prompt_copy")")
+    desc+=" · prompt $(cygpath -m "$prompt_copy")"
+  fi
   notes+=("tab $title: account ${account:-default} · $desc")
   ((${#args[@]})) && args+=(\;)
   args+=(new-tab ${wtprof:+-p "$wtprof"} --title "$title" --tabColor "${COLOR[$role]}"
@@ -798,8 +880,10 @@ for spec in "${specs[@]}"; do
 done
 
 if [[ $print ]]; then
+  trap - EXIT   # the printed command names the copy, so it stays
   printf '%s\n' "${notes[@]}"
   printf '%q ' wt.exe -w "$name" "${args[@]}"; echo
 else
   wt.exe -w "$name" "${args[@]}"
+  trap - EXIT   # the tab owns the copy now
 fi

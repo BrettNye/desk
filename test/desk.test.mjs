@@ -38,12 +38,16 @@ function fixture() {
 // real ~/.config/desk/roles.
 const ROLES = join(mkdtempSync(join(tmpdir(), 'desk-roles-')), 'roles');
 const GROUPS = join(dirname(ROLES), 'groups');
+const PROMPTS = join(dirname(ROLES), 'prompts');
 roots.push(dirname(ROLES));
 // Every --hold run, whatever env it is given, registers its tab here, not in ~/.config/desk/tabs.
 process.env.DESK_TABS_DIR = join(dirname(ROLES), 'tabs');
 // Nor the account of the shell running the tests: a test sets these itself when it needs them.
 delete process.env.CLAUDE_CONFIG_DIR;
 delete process.env.DESK_ACCOUNT;
+// Nor whether the runner itself sits in a desk tab.
+delete process.env.DESK_ROLE;
+delete process.env.DESK_TAB;
 // Nor the real deskd.json or MCP directory: these name files that never exist.
 const NO_DESKD = join(dirname(ROLES), 'no-deskd.json');
 const NO_MCP = join(dirname(ROLES), 'no-mcp');
@@ -54,7 +58,8 @@ const NO_WT = join(dirname(ROLES), 'no-wt-profile');
 // file is read), the roles, groups and MCP directory of this run, then `extra`.
 function deskEnv(extra = {}) {
   return { ...process.env, DESK_ROLES: ROLES, DESK_GROUPS: GROUPS, DESKD_CONFIG: NO_DESKD,
-    DESK_MCP_DIR: NO_MCP, DESK_CONTEXTS: NO_CONTEXTS, DESK_WT_PROFILE_FILE: NO_WT, ...extra };
+    DESK_MCP_DIR: NO_MCP, DESK_CONTEXTS: NO_CONTEXTS, DESK_WT_PROFILE_FILE: NO_WT,
+    DESK_PROMPTS: PROMPTS, ...extra };
 }
 
 function deskWith(extra, repo, ...args) {
@@ -1191,4 +1196,175 @@ test('--status counts a fetch run inside a slot as the last fetch', () => {
   const r = desk(repo, '--status');
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /^last fetch: \d+ min ago$/m);
+});
+
+test('--prompt copies the brief and hands the tab its file', () => {
+  const { repo } = fixture();
+  const brief = 'fix it; say "hi" $(nope)\nline two';
+  const r = desk(repo, '--print', '--prompt', brief, 'bug');
+  assert.equal(r.code, 0, r.err);
+  const m = r.out.match(/--hold bug \S+ \S+ lock prompt=(\S+)/);
+  assert.ok(m, r.out);
+  assert.equal(readFileSync(m[1], 'utf8'), brief);
+  assert.match(r.out, /tab bug: .* · prompt /);
+  assert.ok(!r.out.includes('fix it'), 'the brief text never rides on the wt command line');
+});
+
+test('a prompt run that dies after copying the brief leaves no copy behind', async () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'feature:dup').code, 0);
+  const { pid, stop } = await liveBash();
+  try {
+    lock(join(pool, 'dup'), pid);
+    const before = existsSync(PROMPTS) ? readdirSync(PROMPTS) : [];
+    const r = desk(repo, '--print', '--prompt', 'x', 'bug:dup');
+    assert.equal(r.code, 1);
+    assert.match(r.err, /already open/);
+    assert.deepEqual(existsSync(PROMPTS) ? readdirSync(PROMPTS) : [], before);
+  } finally { stop(); }
+});
+
+test('--prompt-file copies the file, so the source can change at once', () => {
+  const { root, repo } = fixture();
+  const src = join(root, 'brief.md');
+  writeFileSync(src, '/review the branch\n');
+  const r = desk(repo, '--print', '--prompt-file', src, 'bug:named');
+  assert.equal(r.code, 0, r.err);
+  writeFileSync(src, 'changed');
+  const file = r.out.match(/prompt=(\S+)/)[1];
+  assert.equal(readFileSync(file, 'utf8'), '/review the branch\n');
+});
+
+test('a prompt run that would open several tabs fails before any slot exists', () => {
+  const { repo, pool } = fixture();
+  for (const roles of [['feature**'], ['bug', 'review']]) {
+    const r = desk(repo, '--print', '--prompt', 'x', ...roles);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /--prompt opens one tab/);
+  }
+  assert.ok(!existsSync(pool));
+});
+
+test('prompt flags refuse an empty brief, a missing file and both at once', () => {
+  const { root, repo } = fixture();
+  assert.match(desk(repo, '--print', '--prompt', '', 'bug').err, /--prompt is empty/);
+  assert.match(desk(repo, '--print', '--prompt-file', join(root, 'nope.md'), 'bug').err, /no such prompt file/);
+  writeFileSync(join(root, 'empty.md'), '');
+  assert.match(desk(repo, '--print', '--prompt-file', join(root, 'empty.md'), 'bug').err, /prompt file .* is empty/);
+  writeFileSync(join(root, 'b.md'), 'x');
+  assert.match(desk(repo, '--print', '--prompt', 'x', '--prompt-file', join(root, 'b.md'), 'bug').err,
+    /either --prompt or --prompt-file/);
+});
+
+// A stub claude that records its last argument (the brief), its whole argument list, whether the brief
+// file still exists when it runs, and MSYS_NO_PATHCONV, and never reads stdin. The
+// user's own profile puts its real claude first on PATH, so the run gets a HOME of its own whose
+// .bash_profile puts the stub first: that also proves the rc file sources the profile bash -il reads.
+function stubClaude(root) {
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  mkdirSync(join(root, 'home'));
+  writeFileSync(join(root, 'home', '.bash_profile'), 'PATH="$(cygpath -u "$STUB_BIN"):$PATH"\n');
+  writeFileSync(join(bin, 'claude'), '#!/usr/bin/env bash\nprintf "%s" "${@: -1}" > "$STUB_OUT"; printf "%s\\n" "$@" > "$STUB_OUT.args"; echo "conv=$MSYS_NO_PATHCONV" >> "$STUB_OUT.env"; [[ -e $DESK_PROMPT_FILE ]] && echo "file=present" >> "$STUB_OUT.env"; exit 0\n');
+  return join(root, 'home');
+}
+
+test('--hold prompt= runs claude on the brief once, deletes the file, then opens the shell', () => {
+  const { root, repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'bug').code, 0);
+  const home = stubClaude(root);
+  const brief = '/review; "q" $(x)\nsecond\n\n';
+  const file = join(root, 'p.md');
+  writeFileSync(file, brief);
+  const out = join(root, 'stub.out');
+  const r = spawnSync(BASH, [SCRIPT, '--hold', 'bug', '#E67E22', '#111111', 'lock', `prompt=${file.replaceAll('\\', '/')}`],
+    { cwd: join(pool, 'bug1'), encoding: 'utf8', input: 'echo "shell role=$DESK_ROLE"\n',
+      env: { ...process.env, HOME: home, STUB_BIN: join(root, 'bin'), STUB_OUT: out } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(readFileSync(out, 'utf8'), brief);
+  assert.match(readFileSync(`${out}.env`, 'utf8'), /^conv=1$/m);
+  assert.match(readFileSync(`${out}.env`, 'utf8'), /^file=present$/m, 'the brief file outlives the start of claude');
+  assert.ok(!existsSync(file));
+  assert.match(r.stdout, /shell role=bug/);
+});
+
+test('--hold prompt= passes a brief starting with a dash after --, intact as the last argument', () => {
+  const { root, repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'bug').code, 0);
+  const home = stubClaude(root);
+  const brief = '---\ntitle: x\n---\n';
+  const file = join(root, 'p.md');
+  writeFileSync(file, brief);
+  const out = join(root, 'stub.out');
+  const r = spawnSync(BASH, [SCRIPT, '--hold', 'bug', '#E67E22', '#111111', 'lock', `prompt=${file.replaceAll('\\', '/')}`],
+    { cwd: join(pool, 'bug1'), encoding: 'utf8', input: 'true\n',
+      env: { ...process.env, HOME: home, STUB_BIN: join(root, 'bin'), STUB_OUT: out } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(readFileSync(out, 'utf8'), brief);
+  const args = readFileSync(`${out}.args`, 'utf8').split('\n');
+  assert.equal(args[0], '--', 'the brief follows --, so claude cannot read it as an option');
+});
+
+test('--hold with an unreadable prompt file warns and still opens the shell', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'desk-norepo-'));
+  roots.push(dir);
+  const home = join(dir, 'home');
+  mkdirSync(home);
+  const r = spawnSync(BASH, [SCRIPT, '--hold', 'question', '#A54DFF', '#FFFFFF', `prompt=${join(dir, 'gone.md').replaceAll('\\', '/')}`],
+    { cwd: dir, encoding: 'utf8', input: 'echo "role=$DESK_ROLE"\n', env: { ...process.env, HOME: home } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /desk: prompt file .* unreadable/);
+  assert.match(r.stdout, /role=question/);
+});
+
+test('--hold exports DESK_TAB as the pid it writes to the lock', () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'bug').code, 0);
+  const wt = join(pool, 'bug1');
+  const r = spawnSync(BASH, [SCRIPT, '--hold', 'bug', '#E67E22', '#111111', 'lock'],
+    { cwd: wt, encoding: 'utf8', input: 'echo "tab=$DESK_TAB"\n' });
+  const gitDir = git(wt, 'rev-parse', '--path-format=absolute', '--git-dir');
+  assert.equal(r.stdout.match(/tab=(\d+)/)[1], readFileSync(join(gitDir, 'desk.lock'), 'utf8').trim());
+});
+
+test('--here reopens the caller\'s own worktree on a prompt, untouched', async () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'bug').code, 0);
+  const wt = join(pool, 'bug1');
+  writeFileSync(join(wt, 'wip.txt'), 'unsaved');
+  const head = git(wt, 'rev-parse', 'HEAD');
+  const { pid, stop } = await liveBash();
+  try {
+    lock(wt, pid);
+    const r = deskWith({ DESK_ROLE: 'bug', DESK_TAB: pid }, wt, '--print', '--here', '--prompt', 'carry on');
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /--hold bug \S+ \S+ lock prompt=/);
+    assert.match(r.out, /-d \S*bug1 /);
+    assert.match(r.out, /--title bug:\\ bug1 /);
+    assert.doesNotMatch(r.out, / setup( |$)/);
+    assert.equal(readFileSync(join(wt, 'wip.txt'), 'utf8'), 'unsaved');
+    assert.equal(git(wt, 'rev-parse', 'HEAD'), head);
+  } finally { stop(); }
+});
+
+test('--here refuses a worktree another live tab holds, unless --force', async () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'bug').code, 0);
+  const wt = join(pool, 'bug1');
+  const { pid, stop } = await liveBash();
+  try {
+    lock(wt, pid);
+    for (const env of [{ DESK_ROLE: 'bug', DESK_TAB: '1' }, { DESK_ROLE: 'bug' }]) {
+      const r = deskWith(env, wt, '--print', '--here');
+      assert.equal(r.code, 1);
+      assert.match(r.err, /held by another tab .*--force/);
+    }
+    assert.equal(deskWith({ DESK_ROLE: 'bug' }, wt, '--print', '--here', '--force').code, 0);
+  } finally { stop(); }
+});
+
+test('--here needs a desk tab and takes no roles', () => {
+  const { repo } = fixture();
+  assert.match(deskWith({ DESK_ROLE: '' }, repo, '--print', '--here').err, /--here runs from a desk tab/);
+  assert.match(deskWith({ DESK_ROLE: 'bug' }, repo, '--print', '--here', 'bug').err, /--here takes no roles/);
 });

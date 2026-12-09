@@ -116,6 +116,40 @@ desk --print feature
 
 `desk --groups` lists the saved groups. `desk --ungroup NAME` removes one.
 
+## Starting a tab on a prompt
+
+To start Claude on a written brief, give desk a file:
+
+```
+desk feature --prompt-file brief.md
+```
+
+desk opens a new tab, sets it up as usual, and starts Claude with the brief. When you quit Claude, the tab stays open at the shell. For a short brief, put the text on the command line instead:
+
+```
+desk feature --prompt "Fix the failing login test"
+```
+
+A prompt goes to one tab only, so give one role, and no stars. desk copies the brief when it runs, so you can edit or delete the file after. It keeps the copies in `~/.config/desk/prompts`, or in the folder named by `DESK_PROMPTS`.
+
+To use a named worktree, put the name after the role:
+
+```
+desk feature:login-fix --prompt-file brief.md
+```
+
+Git cannot check out one branch in two worktrees. So when the brief is for work in parallel with the tab you are in, give it a new branch name. A new worktree starts from the default branch (or `desk.base`), not from the branch you are on. So it does not see your uncommitted changes or unmerged commits. When the brief needs that work, use `--here` instead.
+
+To carry on in the same worktree instead, run this from inside a desk tab:
+
+```
+desk --here --prompt-file brief.md
+```
+
+desk opens a new tab on the same worktree and role, with a fresh Claude session on the brief. Nothing is checked out or copied, so your uncommitted work stays. The new tab takes over the lock. Close the old tab yourself.
+
+`--here` runs only from a desk tab. If another open tab holds the worktree, desk refuses; add `--force` to go ahead. From a tab opened by an older version of desk, which has no `DESK_TAB`, you also need `--force`.
+
 ## Cleaning up
 
 See the state of the worktrees in this repo:
