@@ -6,7 +6,7 @@ Where everything is. A doc or file missing from here is a bug: add it.
 
 | Path | What it is |
 |---|---|
-| `desk.sh` | The tool: option parsing, slots and worktrees, tab locks, roles and groups, `--status`, `--prune`, and the `--hold` side that runs inside each new tab. The header comment is the full reference and `--help` prints it. |
+| `desk.sh` | The tool: option parsing, slots and worktrees, tab locks, roles and groups, prompt handoff and `--here`, `--status`, `--prune`, and the `--hold` side that runs inside each new tab. The header comment is the full reference and `--help` prints it. |
 | `desk`, `desk.cmd` | Launchers: `desk` for Git Bash, `desk.cmd` for PowerShell and cmd (finds Git Bash, or `DESK_BASH`). |
 | `lib/contexts.mjs` | Reads the contexts file (`DESK_CONTEXTS`, `~/.config/desk/contexts.json`, older `deskd.json`) and picks the context for a repo. |
 | `lib/tab-context.mjs` | CLI `desk.sh` calls per tab: resolves the account, writes the MCP deny-list settings file; `--scan` for `--mcp-scan`. |
