@@ -1237,3 +1237,43 @@ test('prompt flags refuse an empty brief, a missing file and both at once', () =
   assert.match(desk(repo, '--print', '--prompt', 'x', '--prompt-file', join(root, 'b.md'), 'bug').err,
     /either --prompt or --prompt-file/);
 });
+
+// A stub claude that records its first argument and MSYS_NO_PATHCONV, and never reads stdin. The
+// user's own profile puts its real claude first on PATH, so the run gets a HOME of its own whose
+// .bash_profile puts the stub first: that also proves the rc file sources the profile bash -il reads.
+function stubClaude(root) {
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  mkdirSync(join(root, 'home'));
+  writeFileSync(join(root, 'home', '.bash_profile'), 'PATH="$(cygpath -u "$STUB_BIN"):$PATH"\n');
+  writeFileSync(join(bin, 'claude'), '#!/usr/bin/env bash\nprintf "%s" "$1" > "$STUB_OUT"; echo "conv=$MSYS_NO_PATHCONV" >> "$STUB_OUT.env"\n');
+  return join(root, 'home');
+}
+
+test('--hold prompt= runs claude on the brief once, deletes the file, then opens the shell', () => {
+  const { root, repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'bug').code, 0);
+  const home = stubClaude(root);
+  const brief = '/review; "q" $(x)\nsecond\n\n';
+  const file = join(root, 'p.md');
+  writeFileSync(file, brief);
+  const out = join(root, 'stub.out');
+  const r = spawnSync(BASH, [SCRIPT, '--hold', 'bug', '#E67E22', '#111111', 'lock', `prompt=${file.replaceAll('\\', '/')}`],
+    { cwd: join(pool, 'bug1'), encoding: 'utf8', input: 'echo "shell role=$DESK_ROLE"\n',
+      env: { ...process.env, HOME: home, STUB_BIN: join(root, 'bin'), STUB_OUT: out } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(readFileSync(out, 'utf8'), brief);
+  assert.match(readFileSync(`${out}.env`, 'utf8'), /^conv=1$/m);
+  assert.ok(!existsSync(file));
+  assert.match(r.stdout, /shell role=bug/);
+});
+
+test('--hold with an unreadable prompt file warns and still opens the shell', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'desk-norepo-'));
+  roots.push(dir);
+  const r = spawnSync(BASH, [SCRIPT, '--hold', 'question', '#A54DFF', '#FFFFFF', `prompt=${join(dir, 'gone.md').replaceAll('\\', '/')}`],
+    { cwd: dir, encoding: 'utf8', input: 'echo "role=$DESK_ROLE"\n' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /desk: prompt file .* unreadable/);
+  assert.match(r.stdout, /role=question/);
+});

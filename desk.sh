@@ -99,7 +99,7 @@ warn() { echo "desk: $*" >&2; }
 upath() { cygpath -u "$1"; }
 
 # Runs inside the new tab: --hold ROLE COLOR TEXT [lock] [setup]
-# [account=PATH] [mcp=FILE]. exec keeps the pid, so the lock stays valid for
+# [account=PATH] [mcp=FILE] [prompt=FILE]. exec keeps the pid, so the lock stays valid for
 # the life of the interactive shell and goes stale on its own when it exits.
 # The prompt draws the role as a segment in DESK_COLOR, the tab's own colour,
 # with its label in DESK_TEXT. setup runs the repo's desk.setup here, in the
@@ -107,15 +107,17 @@ upath() { cygpath -u "$1"; }
 # failure still opens the shell. The tokens are read one by one, so account=
 # and mcp= values may hold spaces: account= becomes CLAUDE_CONFIG_DIR (an
 # empty one unsets it: the default account), and mcp= a settings file that
-# the claude function below passes to every session.
+# the claude function below passes to every session. prompt= names a brief
+# file: the shell first runs claude on its text, once, then stays interactive.
 if [[ ${1:-} == --hold ]]; then
-  hold_lock= hold_setup= hold_acctset= hold_account= hold_mcp=
+  hold_lock= hold_setup= hold_acctset= hold_account= hold_mcp= hold_prompt=
   for tok in "${@:5}"; do
     case $tok in
       lock) hold_lock=1 ;;
       setup) hold_setup=1 ;;
       account=*) hold_acctset=1 hold_account=${tok#account=} ;;
       mcp=*) hold_mcp=${tok#mcp=} ;;
+      prompt=*) hold_prompt=${tok#prompt=} ;;
     esac
   done
   if [[ $hold_lock ]]; then
@@ -173,7 +175,29 @@ if [[ ${1:-} == --hold ]]; then
     fi
   fi
   export DESK_ROLE=${2:-} DESK_COLOR=${3:-} DESK_TEXT=${4:-}
-  exec bash -il
+  if [[ ! $hold_prompt ]]; then exec bash -il; fi
+  # An rc file that reads what bash -il reads, then starts claude on the brief
+  # before the first prompt. The quoted heredoc expands nothing here, and the
+  # brief is read with read -d '' so quotes, $(...) and trailing newlines
+  # reach claude as written.
+  export DESK_PROMPT_FILE=$hold_prompt
+  rc=$(mktemp)
+  cat > "$rc" <<'RC'
+rm -f "${BASH_SOURCE[0]}"
+[[ -r /etc/profile ]] && . /etc/profile
+for f in ~/.bash_profile ~/.bash_login ~/.profile; do
+  if [[ -r $f ]]; then . "$f"; break; fi
+done
+if [[ -r $DESK_PROMPT_FILE ]]; then
+  IFS= read -r -d '' desk_p < "$DESK_PROMPT_FILE" || true
+  rm -f "$DESK_PROMPT_FILE"
+  MSYS_NO_PATHCONV=1 claude "$desk_p" || true
+else
+  echo "desk: prompt file $DESK_PROMPT_FILE is unreadable; no claude started" >&2
+fi
+unset desk_p f DESK_PROMPT_FILE
+RC
+  exec bash --rcfile "$rc" -i
 fi
 
 # Registered roles, one "ROLE #RRGGBB [no-worktree] [mcp=NAME]" per line.
