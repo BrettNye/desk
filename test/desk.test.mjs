@@ -45,6 +45,9 @@ process.env.DESK_TABS_DIR = join(dirname(ROLES), 'tabs');
 // Nor the account of the shell running the tests: a test sets these itself when it needs them.
 delete process.env.CLAUDE_CONFIG_DIR;
 delete process.env.DESK_ACCOUNT;
+// Nor whether the runner itself sits in a desk tab.
+delete process.env.DESK_ROLE;
+delete process.env.DESK_TAB;
 // Nor the real deskd.json or MCP directory: these name files that never exist.
 const NO_DESKD = join(dirname(ROLES), 'no-deskd.json');
 const NO_MCP = join(dirname(ROLES), 'no-mcp');
@@ -1276,4 +1279,56 @@ test('--hold with an unreadable prompt file warns and still opens the shell', ()
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /desk: prompt file .* unreadable/);
   assert.match(r.stdout, /role=question/);
+});
+
+test('--hold exports DESK_TAB as the pid it writes to the lock', () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'bug').code, 0);
+  const wt = join(pool, 'bug1');
+  const r = spawnSync(BASH, [SCRIPT, '--hold', 'bug', '#E67E22', '#111111', 'lock'],
+    { cwd: wt, encoding: 'utf8', input: 'echo "tab=$DESK_TAB"\n' });
+  const gitDir = git(wt, 'rev-parse', '--path-format=absolute', '--git-dir');
+  assert.equal(r.stdout.match(/tab=(\d+)/)[1], readFileSync(join(gitDir, 'desk.lock'), 'utf8').trim());
+});
+
+test('--here reopens the caller\'s own worktree on a prompt, untouched', async () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'bug').code, 0);
+  const wt = join(pool, 'bug1');
+  writeFileSync(join(wt, 'wip.txt'), 'unsaved');
+  const head = git(wt, 'rev-parse', 'HEAD');
+  const { pid, stop } = await liveBash();
+  try {
+    lock(wt, pid);
+    const r = deskWith({ DESK_ROLE: 'bug', DESK_TAB: pid }, wt, '--print', '--here', '--prompt', 'carry on');
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /--hold bug \S+ \S+ lock prompt=/);
+    assert.match(r.out, /-d \S*bug1 /);
+    assert.match(r.out, /--title bug:\\ bug1 /);
+    assert.doesNotMatch(r.out, / setup( |$)/);
+    assert.equal(readFileSync(join(wt, 'wip.txt'), 'utf8'), 'unsaved');
+    assert.equal(git(wt, 'rev-parse', 'HEAD'), head);
+  } finally { stop(); }
+});
+
+test('--here refuses a worktree another live tab holds, unless --force', async () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'bug').code, 0);
+  const wt = join(pool, 'bug1');
+  const { pid, stop } = await liveBash();
+  try {
+    lock(wt, pid);
+    for (const env of [{ DESK_ROLE: 'bug', DESK_TAB: '1' }, { DESK_ROLE: 'bug' }]) {
+      const r = deskWith(env, wt, '--print', '--here');
+      assert.equal(r.code, 1);
+      assert.match(r.err, /held by another tab .*--force/);
+    }
+    assert.equal(deskWith({ DESK_ROLE: 'bug' }, wt, '--print', '--here', '--force').code, 0);
+  } finally { stop(); }
+});
+
+test('--here needs a desk tab and takes no roles', () => {
+  const { repo } = fixture();
+  assert.match(deskWith({ DESK_ROLE: '' }, repo, '--print', '--here').err, /--here runs from a desk tab/);
+  assert.match(deskWith({ DESK_ROLE: 'bug' }, repo, '--print', '--here', 'bug').err, /--here takes no roles/);
 });

@@ -3,6 +3,7 @@
 #
 #   desk.sh [--repo PATH] [--force] [--print] ROLE[:NAME] ...
 #   desk.sh [--repo PATH] [--force] [--print] (--prompt TEXT | --prompt-file FILE) ROLE[:NAME]
+#   desk.sh [--force] [--print] --here [--prompt TEXT | --prompt-file FILE]
 #   desk.sh [--repo PATH] --status   slots with branch, commits ahead/behind base, clean/dirty
 #   desk.sh [--repo PATH] --init     walk this repo through its desk.* settings
 #   desk.sh [--repo PATH] --doctor   check tools, accounts, MCP profiles and this repo's settings
@@ -46,6 +47,11 @@
 # the wt command instead of running it. --prompt or --prompt-file hands the
 # new tab a brief (one non-empty tab only; the text is copied at once, so the
 # file may change). Each repo gets its own window, so a rerun adds tabs to it.
+#
+# --here, run from inside a desk tab, opens a new tab on that tab's own role
+# and worktree, untouched (no copy, setup or checkout), for a fresh session
+# on a brief; it takes no roles, and refuses a worktree another live tab holds
+# unless --force. Each tab's shell has DESK_TAB, the pid in desk.lock.
 #
 # --prune removes worktrees that are closed, clean, and whose work is safe:
 # merged into the default branch, or held by another branch, remote branch or
@@ -175,6 +181,8 @@ if [[ ${1:-} == --hold ]]; then
     fi
   fi
   export DESK_ROLE=${2:-} DESK_COLOR=${3:-} DESK_TEXT=${4:-}
+  # The pid desk.lock holds: --here compares a worktree's holder to it.
+  export DESK_TAB=$$
   if [[ ! $hold_prompt ]]; then exec bash -il; fi
   # An rc file that reads what bash -il reads, then starts claude on the brief
   # before the first prompt. The quoted heredoc expands nothing here, and the
@@ -245,12 +253,13 @@ holder() {
 
 repo=. force= print= status= prune= yes= register= color= nowt= unregister= roles=
 group= list= groups= ungroup= mcp= nomcp= mcpprofiles= mcpscan= init= doctor=
-prompt_set= prompt_text= prompt_file= prompt_copy=
+prompt_set= prompt_text= prompt_file= prompt_copy= here= here_dir=
 specs=()
 while (($#)); do
   case $1 in
     --repo) repo=${2:?--repo needs a path}; shift 2 ;;
     --force) force=1; shift ;;
+    --here) here=1; shift ;;
     --print) print=1; shift ;;
     --status) status=1; shift ;;
     --init) init=1; shift ;;
@@ -694,6 +703,20 @@ if [[ $prune ]]; then
   exit 0
 fi
 
+# --here hands this tab's own worktree to a fresh session: the role is the
+# tab's, the directory is the checkout it runs in. Resolved before expand so a
+# prompt counts it as the one tab, and before any worktree is touched.
+if [[ $here ]]; then
+  ((${#specs[@]} == 0)) || die "--here takes no roles"
+  [[ ${DESK_ROLE:-} ]] || die "--here runs from a desk tab (DESK_ROLE is unset)"
+  here_dir=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) || die "--here runs inside a git worktree"
+  here_dir=$(upath "$here_dir")
+  h=$(holder "$here_dir")
+  if [[ $h && $h != "${DESK_TAB:-}" && -z $force ]]; then
+    die "$here_dir is held by another tab (pid $h); --force to take it over"
+  fi
+  specs=("$DESK_ROLE")
+fi
 for s in "${specs[@]}"; do expand "$s"; done
 specs=("${expanded[@]}")
 ((${#specs[@]})) || die "no roles given (known: ${!COLOR[*]}); see --help"
@@ -766,7 +789,11 @@ for spec in "${specs[@]}"; do
   [[ ${COLOR[$role]:-} ]] || die "unknown role '$role' (known: ${!COLOR[*]})"
   hold=(--hold "$role" "${COLOR[$role]}" "$(text_on "${COLOR[$role]}")" lock)
 
-  if [[ ${NOWT[$role]:-} ]]; then
+  if [[ $here ]]; then
+    dir=$here_dir
+    title="$role: $(basename "$here_dir")"
+    if [[ ${NOWT[$role]:-} ]]; then title=$role; hold=("${hold[@]:0:4}"); fi
+  elif [[ ${NOWT[$role]:-} ]]; then
     [[ $nm ]] && die "$role opens no worktree, so it takes no :NAME"
     dir=${main:-$(realpath "$repo")}
     opened[$role]=$(( ${opened[$role]:-0} + 1 ))
@@ -822,7 +849,7 @@ for spec in "${specs[@]}"; do
     ((n > 1)) && title="$role $n"
   fi
 
-  if [[ -z ${NOWT[$role]:-} ]]; then
+  if [[ -z $here && -z ${NOWT[$role]:-} ]]; then
     claimed[$dir]=1
     copy_in "$dir"
     if [[ $fresh && $(setting setup) ]]; then hold+=(setup); fi
