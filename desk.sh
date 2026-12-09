@@ -2,6 +2,7 @@
 # desk.sh — colour-coded Windows Terminal tabs, one git worktree per tab.
 #
 #   desk.sh [--repo PATH] [--force] [--print] ROLE[:NAME] ...
+#   desk.sh [--repo PATH] [--force] [--print] (--prompt TEXT | --prompt-file FILE) ROLE[:NAME]
 #   desk.sh [--repo PATH] --status   slots with branch, commits ahead/behind base, clean/dirty
 #   desk.sh [--repo PATH] --init     walk this repo through its desk.* settings
 #   desk.sh [--repo PATH] --doctor   check tools, accounts, MCP profiles and this repo's settings
@@ -42,8 +43,9 @@
 # <repo>.desk/NAME on branch NAME. A slot is taken while the tab that opened
 # it is alive: that tab's shell pid sits in <git-dir>/desk.lock. A taken
 # NAME is refused unless --force. --print prepares the worktrees but prints
-# the wt command instead of running it. Each repo gets its own window, so a
-# rerun adds tabs to it.
+# the wt command instead of running it. --prompt or --prompt-file hands the
+# new tab a brief (one non-empty tab only; the text is copied at once, so the
+# file may change). Each repo gets its own window, so a rerun adds tabs to it.
 #
 # --prune removes worktrees that are closed, clean, and whose work is safe:
 # merged into the default branch, or held by another branch, remote branch or
@@ -219,6 +221,7 @@ holder() {
 
 repo=. force= print= status= prune= yes= register= color= nowt= unregister= roles=
 group= list= groups= ungroup= mcp= nomcp= mcpprofiles= mcpscan= init= doctor=
+prompt_set= prompt_text= prompt_file= prompt_copy=
 specs=()
 while (($#)); do
   case $1 in
@@ -235,6 +238,8 @@ while (($#)); do
     --no-worktree) nowt=1; shift ;;
     --mcp) mcp=${2:?--mcp needs a profile name}; shift 2 ;;
     --no-mcp) nomcp=1; shift ;;
+    --prompt) prompt_set=1; prompt_text=${2?--prompt needs text}; shift 2 ;;
+    --prompt-file) prompt_file=${2:?--prompt-file needs a path}; shift 2 ;;
     --mcp-profiles) mcpprofiles=1; shift ;;
     --mcp-scan) mcpscan=1; shift ;;
     --unregister) unregister=${2:?--unregister needs a role name}; shift 2 ;;
@@ -250,6 +255,15 @@ while (($#)); do
     *) specs+=("$1"); shift ;;
   esac
 done
+
+# A brief for the tab: refuse a bad one before anything is created.
+PROMPTS=${DESK_PROMPTS:-$HOME/.config/desk/prompts}
+[[ $prompt_set && $prompt_file ]] && die "use either --prompt or --prompt-file"
+[[ $prompt_set && -z $prompt_text ]] && die "--prompt is empty"
+if [[ $prompt_file ]]; then
+  [[ -f $prompt_file ]] || die "no such prompt file: $prompt_file"
+  [[ -s $prompt_file ]] || die "prompt file $prompt_file is empty"
+fi
 
 # Prints file $1 without the line keyed $2, keeping every other line.
 without() { [[ -f $1 ]] && awk -v k="$2" '$1 != k' "$1" || true; }
@@ -659,6 +673,12 @@ fi
 for s in "${specs[@]}"; do expand "$s"; done
 specs=("${expanded[@]}")
 ((${#specs[@]})) || die "no roles given (known: ${!COLOR[*]}); see --help"
+if [[ $prompt_set || $prompt_file ]]; then
+  ((${#specs[@]} == 1)) || die "--prompt opens one tab; this run opens ${#specs[@]}"
+  mkdir -p "$PROMPTS"
+  prompt_copy=$(mktemp "$PROMPTS/XXXXXXXX.md")
+  if [[ $prompt_file ]]; then cp "$prompt_file" "$prompt_copy"; else printf '%s' "$prompt_text" > "$prompt_copy"; fi
+fi
 
 # Each tab's MCP profile: the repo's desk.mcp, when set, for every role (set
 # empty, it turns profiles off), else the role's own.
@@ -789,6 +809,10 @@ for spec in "${specs[@]}"; do
   if [[ $p && ${MFILE[$p]:-} ]]; then
     hold+=("mcp=${MFILE[$p]}")
     desc="mcp $p (${MKEPT[$p]} kept, ${MBLOCKED[$p]} blocked)${ovset:+ (desk.mcp)}${MSKIP[$p]:+ · skipped ${MSKIP[$p]}}${servers_age:+ · servers ${servers_age}d old}"
+  fi
+  if [[ $prompt_copy ]]; then
+    hold+=("prompt=$(cygpath -m "$prompt_copy")")
+    desc+=" · prompt $(cygpath -m "$prompt_copy")"
   fi
   notes+=("tab $title: account ${account:-default} · $desc")
   ((${#args[@]})) && args+=(\;)

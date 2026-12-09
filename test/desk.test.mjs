@@ -38,6 +38,7 @@ function fixture() {
 // real ~/.config/desk/roles.
 const ROLES = join(mkdtempSync(join(tmpdir(), 'desk-roles-')), 'roles');
 const GROUPS = join(dirname(ROLES), 'groups');
+const PROMPTS = join(dirname(ROLES), 'prompts');
 roots.push(dirname(ROLES));
 // Every --hold run, whatever env it is given, registers its tab here, not in ~/.config/desk/tabs.
 process.env.DESK_TABS_DIR = join(dirname(ROLES), 'tabs');
@@ -54,7 +55,8 @@ const NO_WT = join(dirname(ROLES), 'no-wt-profile');
 // file is read), the roles, groups and MCP directory of this run, then `extra`.
 function deskEnv(extra = {}) {
   return { ...process.env, DESK_ROLES: ROLES, DESK_GROUPS: GROUPS, DESKD_CONFIG: NO_DESKD,
-    DESK_MCP_DIR: NO_MCP, DESK_CONTEXTS: NO_CONTEXTS, DESK_WT_PROFILE_FILE: NO_WT, ...extra };
+    DESK_MCP_DIR: NO_MCP, DESK_CONTEXTS: NO_CONTEXTS, DESK_WT_PROFILE_FILE: NO_WT,
+    DESK_PROMPTS: PROMPTS, ...extra };
 }
 
 function deskWith(extra, repo, ...args) {
@@ -1191,4 +1193,47 @@ test('--status counts a fetch run inside a slot as the last fetch', () => {
   const r = desk(repo, '--status');
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /^last fetch: \d+ min ago$/m);
+});
+
+test('--prompt copies the brief and hands the tab its file', () => {
+  const { repo } = fixture();
+  const brief = 'fix it; say "hi" $(nope)\nline two';
+  const r = desk(repo, '--print', '--prompt', brief, 'bug');
+  assert.equal(r.code, 0, r.err);
+  const m = r.out.match(/--hold bug \S+ \S+ lock prompt=(\S+)/);
+  assert.ok(m, r.out);
+  assert.equal(readFileSync(m[1], 'utf8'), brief);
+  assert.match(r.out, /tab bug: .* · prompt /);
+});
+
+test('--prompt-file copies the file, so the source can change at once', () => {
+  const { root, repo } = fixture();
+  const src = join(root, 'brief.md');
+  writeFileSync(src, '/review the branch\n');
+  const r = desk(repo, '--print', '--prompt-file', src, 'bug:named');
+  assert.equal(r.code, 0, r.err);
+  writeFileSync(src, 'changed');
+  const file = r.out.match(/prompt=(\S+)/)[1];
+  assert.equal(readFileSync(file, 'utf8'), '/review the branch\n');
+});
+
+test('a prompt run that would open several tabs fails before any slot exists', () => {
+  const { repo, pool } = fixture();
+  for (const roles of [['feature**'], ['bug', 'review']]) {
+    const r = desk(repo, '--print', '--prompt', 'x', ...roles);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /--prompt opens one tab/);
+  }
+  assert.ok(!existsSync(pool));
+});
+
+test('prompt flags refuse an empty brief, a missing file and both at once', () => {
+  const { root, repo } = fixture();
+  assert.match(desk(repo, '--print', '--prompt', '', 'bug').err, /--prompt is empty/);
+  assert.match(desk(repo, '--print', '--prompt-file', join(root, 'nope.md'), 'bug').err, /no such prompt file/);
+  writeFileSync(join(root, 'empty.md'), '');
+  assert.match(desk(repo, '--print', '--prompt-file', join(root, 'empty.md'), 'bug').err, /prompt file .* is empty/);
+  writeFileSync(join(root, 'b.md'), 'x');
+  assert.match(desk(repo, '--print', '--prompt', 'x', '--prompt-file', join(root, 'b.md'), 'bug').err,
+    /either --prompt or --prompt-file/);
 });
