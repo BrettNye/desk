@@ -46,12 +46,15 @@
 # NAME is refused unless --force. --print prepares the worktrees but prints
 # the wt command instead of running it. --prompt or --prompt-file hands the
 # new tab a brief (one non-empty tab only; the text is copied at once, so the
-# file may change). Each repo gets its own window, so a rerun adds tabs to it.
+# file may change, to $DESK_PROMPTS, else ~/.config/desk/prompts). The tab
+# starts claude on it after the usual setup and returns to the shell when
+# claude exits. Each repo gets its own window, so a rerun adds tabs to it.
 #
 # --here, run from inside a desk tab, opens a new tab on that tab's own role
 # and worktree, untouched (no copy, setup or checkout), for a fresh session
 # on a brief; it takes no roles, and refuses a worktree another live tab holds
-# unless --force. Each tab's shell has DESK_TAB, the pid in desk.lock.
+# unless --force. A tab desk did not open, or opened before this version,
+# needs --force too. Each tab's shell has DESK_TAB, the pid in desk.lock.
 #
 # --prune removes worktrees that are closed, clean, and whose work is safe:
 # merged into the default branch, or held by another branch, remote branch or

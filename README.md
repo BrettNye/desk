@@ -138,7 +138,7 @@ To use a named worktree, put the name after the role:
 desk feature:login-fix --prompt-file brief.md
 ```
 
-Git cannot check out one branch in two worktrees. So when the brief is for work in parallel with the tab you are in, give it a new branch name. If the brief needs your uncommitted changes, commit them first. A new worktree starts from the last commit.
+Git cannot check out one branch in two worktrees. So when the brief is for work in parallel with the tab you are in, give it a new branch name. A new worktree starts from the default branch (or `desk.base`), not from the branch you are on. So it does not see your uncommitted changes or unmerged commits. When the brief needs that work, use `--here` instead.
 
 To carry on in the same worktree instead, run this from inside a desk tab:
 
