@@ -148,7 +148,7 @@ desk --here --prompt-file brief.md
 
 desk opens a new tab on the same worktree and role, with a fresh Claude session on the brief. Nothing is checked out or copied, so your uncommitted work stays. The new tab takes over the lock. Close the old tab yourself.
 
-If another open tab holds the worktree, desk refuses. Add `--force` to go ahead. You also need `--force` from a tab desk did not open, or one opened by an older version of desk.
+`--here` runs only from a desk tab. If another open tab holds the worktree, desk refuses; add `--force` to go ahead. From a tab opened by an older version of desk, which has no `DESK_TAB`, you also need `--force`.
 
 ## Cleaning up
 

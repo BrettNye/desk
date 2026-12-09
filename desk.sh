@@ -45,16 +45,18 @@
 # it is alive: that tab's shell pid sits in <git-dir>/desk.lock. A taken
 # NAME is refused unless --force. --print prepares the worktrees but prints
 # the wt command instead of running it. --prompt or --prompt-file hands the
-# new tab a brief (one non-empty tab only; the text is copied at once, so the
-# file may change, to $DESK_PROMPTS, else ~/.config/desk/prompts). The tab
-# starts claude on it after the usual setup and returns to the shell when
-# claude exits. Each repo gets its own window, so a rerun adds tabs to it.
+# new tab a brief. It opens one tab only, and the brief must not be empty. desk
+# copies the brief at once to $DESK_PROMPTS (else ~/.config/desk/prompts), so
+# the file may change afterwards. The tab starts claude on it after the usual
+# setup and returns to the shell when claude exits. Each repo gets its own window, so a rerun adds tabs to it.
 #
 # --here, run from inside a desk tab, opens a new tab on that tab's own role
 # and worktree, untouched (no copy, setup or checkout), for a fresh session
 # on a brief; it takes no roles, and refuses a worktree another live tab holds
-# unless --force. A tab desk did not open, or opened before this version,
-# needs --force too. Each tab's shell has DESK_TAB, the pid in desk.lock.
+# unless --force. It runs only from a desk tab. From a tab opened by an older
+# version of desk (no DESK_TAB), or when another open tab holds the worktree,
+# add --force. A tab that has a worktree lock has DESK_TAB, the pid in
+# desk.lock; --no-worktree tabs write no lock.
 #
 # --prune removes worktrees that are closed, clean, and whose work is safe:
 # merged into the default branch, or held by another branch, remote branch or
@@ -201,8 +203,8 @@ for f in ~/.bash_profile ~/.bash_login ~/.profile; do
 done
 if [[ -r $DESK_PROMPT_FILE ]]; then
   IFS= read -r -d '' desk_p < "$DESK_PROMPT_FILE" || true
+  MSYS_NO_PATHCONV=1 claude -- "$desk_p" || true
   rm -f "$DESK_PROMPT_FILE"
-  MSYS_NO_PATHCONV=1 claude "$desk_p" || true
 else
   echo "desk: prompt file $DESK_PROMPT_FILE is unreadable; no claude started" >&2
 fi
@@ -727,6 +729,8 @@ if [[ $prompt_set || $prompt_file ]]; then
   ((${#specs[@]} == 1)) || die "--prompt opens one tab; this run opens ${#specs[@]}"
   mkdir -p "$PROMPTS"
   prompt_copy=$(mktemp "$PROMPTS/XXXXXXXX.md")
+  # Removed again if the run dies before it hands the tab to wt.exe.
+  trap 'rm -f "$prompt_copy"' EXIT
   if [[ $prompt_file ]]; then cp "$prompt_file" "$prompt_copy"; else printf '%s' "$prompt_text" > "$prompt_copy"; fi
 fi
 
@@ -876,8 +880,10 @@ for spec in "${specs[@]}"; do
 done
 
 if [[ $print ]]; then
+  trap - EXIT   # the printed command names the copy, so it stays
   printf '%s\n' "${notes[@]}"
   printf '%q ' wt.exe -w "$name" "${args[@]}"; echo
 else
   wt.exe -w "$name" "${args[@]}"
+  trap - EXIT   # the tab owns the copy now
 fi

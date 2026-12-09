@@ -1207,6 +1207,21 @@ test('--prompt copies the brief and hands the tab its file', () => {
   assert.ok(m, r.out);
   assert.equal(readFileSync(m[1], 'utf8'), brief);
   assert.match(r.out, /tab bug: .* · prompt /);
+  assert.ok(!r.out.includes('fix it'), 'the brief text never rides on the wt command line');
+});
+
+test('a prompt run that dies after copying the brief leaves no copy behind', async () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'feature:dup').code, 0);
+  const { pid, stop } = await liveBash();
+  try {
+    lock(join(pool, 'dup'), pid);
+    const before = existsSync(PROMPTS) ? readdirSync(PROMPTS) : [];
+    const r = desk(repo, '--print', '--prompt', 'x', 'bug:dup');
+    assert.equal(r.code, 1);
+    assert.match(r.err, /already open/);
+    assert.deepEqual(existsSync(PROMPTS) ? readdirSync(PROMPTS) : [], before);
+  } finally { stop(); }
 });
 
 test('--prompt-file copies the file, so the source can change at once', () => {
@@ -1241,7 +1256,8 @@ test('prompt flags refuse an empty brief, a missing file and both at once', () =
     /either --prompt or --prompt-file/);
 });
 
-// A stub claude that records its first argument and MSYS_NO_PATHCONV, and never reads stdin. The
+// A stub claude that records its last argument (the brief), its whole argument list, whether the brief
+// file still exists when it runs, and MSYS_NO_PATHCONV, and never reads stdin. The
 // user's own profile puts its real claude first on PATH, so the run gets a HOME of its own whose
 // .bash_profile puts the stub first: that also proves the rc file sources the profile bash -il reads.
 function stubClaude(root) {
@@ -1249,7 +1265,7 @@ function stubClaude(root) {
   mkdirSync(bin);
   mkdirSync(join(root, 'home'));
   writeFileSync(join(root, 'home', '.bash_profile'), 'PATH="$(cygpath -u "$STUB_BIN"):$PATH"\n');
-  writeFileSync(join(bin, 'claude'), '#!/usr/bin/env bash\nprintf "%s" "$1" > "$STUB_OUT"; echo "conv=$MSYS_NO_PATHCONV" >> "$STUB_OUT.env"\n');
+  writeFileSync(join(bin, 'claude'), '#!/usr/bin/env bash\nprintf "%s" "${@: -1}" > "$STUB_OUT"; printf "%s\\n" "$@" > "$STUB_OUT.args"; echo "conv=$MSYS_NO_PATHCONV" >> "$STUB_OUT.env"; [[ -e $DESK_PROMPT_FILE ]] && echo "file=present" >> "$STUB_OUT.env"; exit 0\n');
   return join(root, 'home');
 }
 
@@ -1267,15 +1283,35 @@ test('--hold prompt= runs claude on the brief once, deletes the file, then opens
   assert.equal(r.status, 0, r.stderr);
   assert.equal(readFileSync(out, 'utf8'), brief);
   assert.match(readFileSync(`${out}.env`, 'utf8'), /^conv=1$/m);
+  assert.match(readFileSync(`${out}.env`, 'utf8'), /^file=present$/m, 'the brief file outlives the start of claude');
   assert.ok(!existsSync(file));
   assert.match(r.stdout, /shell role=bug/);
+});
+
+test('--hold prompt= passes a brief starting with a dash after --, intact as the last argument', () => {
+  const { root, repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'bug').code, 0);
+  const home = stubClaude(root);
+  const brief = '---\ntitle: x\n---\n';
+  const file = join(root, 'p.md');
+  writeFileSync(file, brief);
+  const out = join(root, 'stub.out');
+  const r = spawnSync(BASH, [SCRIPT, '--hold', 'bug', '#E67E22', '#111111', 'lock', `prompt=${file.replaceAll('\\', '/')}`],
+    { cwd: join(pool, 'bug1'), encoding: 'utf8', input: 'true\n',
+      env: { ...process.env, HOME: home, STUB_BIN: join(root, 'bin'), STUB_OUT: out } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(readFileSync(out, 'utf8'), brief);
+  const args = readFileSync(`${out}.args`, 'utf8').split('\n');
+  assert.equal(args[0], '--', 'the brief follows --, so claude cannot read it as an option');
 });
 
 test('--hold with an unreadable prompt file warns and still opens the shell', () => {
   const dir = mkdtempSync(join(tmpdir(), 'desk-norepo-'));
   roots.push(dir);
+  const home = join(dir, 'home');
+  mkdirSync(home);
   const r = spawnSync(BASH, [SCRIPT, '--hold', 'question', '#A54DFF', '#FFFFFF', `prompt=${join(dir, 'gone.md').replaceAll('\\', '/')}`],
-    { cwd: dir, encoding: 'utf8', input: 'echo "role=$DESK_ROLE"\n' });
+    { cwd: dir, encoding: 'utf8', input: 'echo "role=$DESK_ROLE"\n', env: { ...process.env, HOME: home } });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /desk: prompt file .* unreadable/);
   assert.match(r.stdout, /role=question/);

@@ -64,8 +64,10 @@ slot's lock.
 
 - Each tab exports `DESK_TAB=<its pid>` in `--hold`. `--here` is allowed without
   `--force` only when the slot's live holder is that pid (the tab you run it from).
-  Another live tab holding it: refused, as today. Not run from a desk tab (no
-  `DESK_ROLE`/`DESK_TAB`, including tabs opened before this change): needs `--force`.
+  Another live tab holding it: refused, as today. Correction found in review: `--here`
+  runs only from a desk tab; with no `DESK_ROLE` it dies, `--force` or not, as there is
+  no role to fall back to. From a tab opened before this change (`DESK_ROLE` set, no
+  `DESK_TAB`), or when another open tab holds the worktree, it needs `--force`.
 - No role arguments with `--here`. No setup run (not a fresh slot), no checkout or
   reset of the worktree: uncommitted work stays.
 - The old tab is left alone; the user closes it.
