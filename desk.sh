@@ -4,7 +4,8 @@
 #   desk.sh [--repo PATH] [--force] [--print] ROLE[:NAME] ...
 #   desk.sh [--repo PATH] [--force] [--print] (--prompt TEXT | --prompt-file FILE) ROLE[:NAME]
 #   desk.sh [--force] [--print] --here [--prompt TEXT | --prompt-file FILE]
-#   desk.sh [--repo PATH] --status   slots with branch, commits ahead/behind base, clean/dirty
+#   desk.sh [--repo PATH] --status [--open | --stale] [--json]
+#                                    slots with branch, commits ahead/behind base, clean/dirty
 #   desk.sh [--repo PATH] --init     walk this repo through its desk.* settings
 #   desk.sh [--repo PATH] --doctor   check tools, accounts, MCP profiles and this repo's settings
 #   desk.sh [--repo PATH] --prune [--yes] [--force] [NAME|PATH ...]
@@ -62,7 +63,18 @@
 # merged into the default branch, or held by another branch, remote branch or
 # tag (a deleted upstream alone is not proof the work is safe). It
 # lists them and asks first; --yes skips the question. Named targets narrow
-# the sweep; --force removes a named target whatever its state.
+# the sweep; --force removes a named target whatever its state, except one
+# locked with git worktree lock, which stays until it is unlocked. A worktree
+# that cannot be checked is kept, and one that cannot be removed is reported
+# while the rest go on.
+#
+# --status marks a worktree that --prune leaves alone as locked or kept, and
+# prints ? for one git status fails on. --open shows only the worktrees open in
+# a tab; --stale only the closed, clean ones with no commits beyond the base,
+# and those whose folder is gone. --json prints the same rows as JSON.
+#
+# Opening tabs also clears what closed tabs left in ~/.config/desk: tab entries
+# whose shell is gone, and desk's own brief copies more than 7 days old.
 #
 # Per repo, in its local git config: desk.base overrides the default branch
 # (git config desk.base origin/architect), desk.pool the slot directory,
@@ -73,6 +85,9 @@
 # main checkout into every slot that lacks it: the gitignored files a fresh
 # worktree has none of. desk.setup is a command run in a newly created
 # slot's tab before its shell starts (git config desk.setup 'pnpm install').
+# Each desk.keep pattern (git config --add desk.keep 'review-*') names worktrees
+# --prune leaves alone, by folder name, such as those another tool makes;
+# naming one with --force still removes it.
 # desk.mcp names the MCP profile for every role in the repo, beating each
 # role's own; set empty (git config desk.mcp ''), it turns profiles off.
 #
@@ -243,20 +258,32 @@ text_on() {
             print (1.05 / (l + 0.05) >= (l + 0.05) / (dark + 0.05)) ? "#FFFFFF" : "#111111" }'
 }
 
-# Prints the pid of the live tab holding worktree $1, or nothing. The bash
-# check stops a stale lock matching an unrelated process that reused its pid.
-holder() {
-  [[ -e $1/.git ]] || return 0
-  local lock pid
-  lock="$(upath "$(git -C "$1" rev-parse --path-format=absolute --git-dir)")/desk.lock"
-  [[ -f $lock ]] && read -r pid < "$lock" || return 0
-  if [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null \
-    && [[ $(cat "/proc/$pid/exename" 2>/dev/null) == */bash ]]; then
-    echo "$pid"
+# Sets HOLDER to the pid of the live tab holding worktree $1, or to nothing. The
+# bash check stops a stale lock matching an unrelated process that reused its
+# pid. It starts no process, since --status asks it of every worktree: it reads
+# the .git file itself (bash opens the C:/ path git writes there as it is).
+HOLDER=
+find_holder() {
+  local dir=$1/.git line='' pid='' exe=''
+  HOLDER=
+  if [[ -f $dir ]]; then
+    read -r line < "$dir" || true
+    line=${line%$'\r'}
+    dir=${line#gitdir: }
+    [[ $dir == /* || $dir == [A-Za-z]:* ]] || dir=$1/$dir
   fi
+  [[ -f $dir/desk.lock ]] || return 0
+  read -r pid < "$dir/desk.lock" || true
+  [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || return 0
+  { read -r -d '' exe < "/proc/$pid/exename"; } 2>/dev/null || true
+  exe=${exe%$'\n'}
+  [[ $exe == */bash ]] && HOLDER=$pid
+  return 0
 }
+holder() { find_holder "$1"; [[ $HOLDER ]] && echo "$HOLDER"; return 0; }
 
 repo=. force= print= status= prune= yes= register= color= nowt= unregister= roles=
+status_open= status_stale= status_json=
 group= list= groups= ungroup= mcp= nomcp= mcpprofiles= mcpscan= init= doctor=
 prompt_set= prompt_text= prompt_file= prompt_copy= here= here_dir=
 specs=()
@@ -267,6 +294,9 @@ while (($#)); do
     --here) here=1; shift ;;
     --print) print=1; shift ;;
     --status) status=1; shift ;;
+    --open) status_open=1; shift ;;
+    --stale) status_stale=1; shift ;;
+    --json) status_json=1; shift ;;
     --init) init=1; shift ;;
     --doctor) doctor=1; shift ;;
     --prune) prune=1; shift ;;
@@ -293,6 +323,9 @@ while (($#)); do
     *) specs+=("$1"); shift ;;
   esac
 done
+
+[[ -z $status && ( $status_open || $status_stale || $status_json ) ]] && die "--open, --stale and --json go with --status"
+[[ $status_open && $status_stale ]] && die "use either --open or --stale"
 
 # A brief for the tab: refuse a bad one before anything is created.
 PROMPTS=${DESK_PROMPTS:-$HOME/.config/desk/prompts}
@@ -491,8 +524,75 @@ if [[ $main ]]; then
 fi
 
 worktrees() {
-  git -C "$main" worktree list --porcelain | sed -n 's/^worktree //p' \
-    | while read -r wt; do upath "$wt"; done
+  git -C "$main" worktree list --porcelain | sed -n 's/^worktree //p' | cygpath -u -f -
+}
+
+# Reads the worktrees into WTS, with git's own spelling of each path in RAW and,
+# for one locked with git worktree lock, "locked" and its reason in LOCKED, its
+# commit in HEADS and its branch, when on one, in BRANCH; and the desk.keep
+# patterns into KEEP.
+WTS=() KEEP=()
+declare -A RAW=() LOCKED=() HEADS=() BRANCH=()
+read_worktrees() {
+  local line i
+  local -a raw=() lk=() hd=() br=()
+  while IFS= read -r line; do
+    line=${line%$'\r'}
+    case $line in
+      'worktree '*) raw+=("${line#worktree }"); lk+=('') hd+=('') br+=('') ;;
+      'HEAD '*) hd[-1]=${line#HEAD } ;;
+      'branch '*) br[-1]=${line#branch refs/heads/} ;;
+      locked) lk[-1]=locked ;;
+      'locked '*) lk[-1]="locked: ${line#locked }" ;;
+    esac
+  done < <(git -C "$main" worktree list --porcelain)
+  mapfile -t WTS < <(printf '%s\n' "${raw[@]}" | cygpath -u -f -)
+  ((${#WTS[@]} == ${#raw[@]})) || die "could not read the worktree list"
+  for i in "${!WTS[@]}"; do
+    RAW[${WTS[$i]}]=${raw[$i]}
+    HEADS[${WTS[$i]}]=${hd[$i]}
+    BRANCH[${WTS[$i]}]=${br[$i]}
+    [[ ${lk[$i]} ]] && LOCKED[${WTS[$i]}]=${lk[$i]}
+  done
+  mapfile -t KEEP < <(git -C "$main" config --get-all desk.keep | tr -d '\r' || true)
+}
+
+# Sets KEPT to the desk.keep pattern that covers worktree $1, or to nothing.
+KEPT=
+find_kept() {
+  local k
+  KEPT=
+  for k in "${KEEP[@]}"; do
+    # Unquoted on purpose: the pattern is a glob.
+    [[ $k && ${1##*/} == $k ]] && { KEPT=$k; return; }
+  done
+  return 0
+}
+
+# Runs FUNC on each ITEM, several at a time, and puts what each printed in
+# PAR_OUT, in order. PAR_OK[i] is set only when that run finished with 0, so a
+# check that died is never read as one that found nothing.
+JOBS=8
+PAR_OUT=() PAR_OK=()
+par() {
+  local fn=$1 d i=0 x
+  shift
+  PAR_OUT=() PAR_OK=()
+  d=$(mktemp -d)
+  for x in "$@"; do
+    ((i < JOBS)) || wait -n || true
+    { "$fn" "$x" > "$d/$i" && : > "$d/$i.ok"; } &
+    i=$((i + 1))
+  done
+  wait
+  for ((i = 0; i < $#; i++)); do
+    x=
+    [[ -f $d/$i ]] && { IFS= read -r -d '' x < "$d/$i" || true; }
+    PAR_OUT[$i]=${x%$'\n'}
+    PAR_OK[$i]=
+    [[ -f $d/$i.ok ]] && PAR_OK[$i]=1
+  done
+  rm -rf "$d"
 }
 
 # One fetch per run, and only when something is about to be based on it.
@@ -518,7 +618,9 @@ base_ref() {
 # Why worktree $1 must not be reset or removed, or nothing if it is safe to.
 # Detached commits count as saved when any branch or remote ref contains them.
 unsafe() {
-  [[ -z $(git -C "$1" status --porcelain) ]] || { echo "uncommitted changes"; return; }
+  local st
+  st=$(git -C "$1" status --porcelain 2>/dev/null) || { echo "git status fails there"; return; }
+  [[ -z $st ]] || { echo "uncommitted changes"; return; }
   git -C "$1" symbolic-ref -q HEAD >/dev/null && return
   [[ $(git -C "$main" for-each-ref --contains "$(git -C "$1" rev-parse HEAD)" refs/heads refs/remotes) ]] \
     || echo "commits on no branch"
@@ -526,15 +628,20 @@ unsafe() {
 
 # Why worktree $1 must stay when pruning, or nothing if it can go.
 keep_reason() {
+  local why b
   [[ $1 == "$main" ]] && { echo "main checkout"; return; }
+  [[ ${LOCKED[$1]:-} ]] && { echo "${LOCKED[$1]}"; return; }
+  find_kept "$1"; [[ $KEPT ]] && { echo "desk.keep $KEPT"; return; }
   [[ -e $1 ]] || return 0
   [[ $(holder "$1") ]] && { echo "open in a tab"; return; }
-  local why b
-  why=$(unsafe "$1"); [[ $why ]] && { echo "$why"; return; }
+  why=$(unsafe "$1") || return 1
+  [[ $why ]] && { echo "$why"; return; }
   b=$(git -C "$1" symbolic-ref -q --short HEAD) || return 0
-  git -C "$main" merge-base --is-ancestor "refs/heads/$b" "$base" && return
+  git -C "$main" merge-base --is-ancestor "refs/heads/$b" "$base" 2>/dev/null && return
   [[ $(other_holder "$b") ]] && return
-  [[ $(git -C "$main" cherry "$base" "refs/heads/$b") == *+* ]] || return 0
+  # A base that does not resolve proves nothing merged, so the branch stays.
+  why=$(git -C "$main" cherry "$base" "refs/heads/$b" 2>/dev/null) || { echo "branch $b cannot be compared with $base"; return; }
+  [[ $why == *+* ]] || return 0
   echo "branch $b is not merged"
 }
 
@@ -600,40 +707,111 @@ if [[ $doctor ]]; then
   exec node "$(cygpath -m "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib/doctor.mjs")" "${args[@]}"
 fi
 
+# The part of a --status row that needs git run in the worktree: clean, dirty or
+# ?, then ahead and behind when --status could not get them from the branch list.
+status_check() {
+  local st counts state=clean
+  st=$(git -C "$1" status --porcelain 2>/dev/null) || state='?'
+  [[ $state == clean && $st ]] && state=dirty
+  counts=
+  if [[ $bsha && ! ${AB[$1]:-} ]]; then
+    counts=$(git -C "$main" rev-list --left-right --count "${HEADS[$1]}...$bsha" 2>/dev/null) || counts=
+  fi
+  printf '%s %s\n' "$state" "${counts/$'\t'/ }"
+}
+
+# $1 as a JSON string. Paths and branch names hold no control characters.
+json_str() {
+  local v=${1//\\/\\\\}
+  printf '"%s"' "${v//\"/\\\"}"
+}
+
 # One row per worktree: open or free, the tab's pid, the slot, its branch,
 # commits ahead and behind the base, and clean or dirty. Read-only: it does
-# not fetch, so ahead/behind is as of the last fetch, shown in the footer.
+# not fetch, so ahead/behind is as of the last fetch, shown in the footer, and
+# git status takes no lock a session at work there could trip on.
 if [[ $status ]]; then
   need_repo
+  export GIT_OPTIONAL_LOCKS=0
   base=$(base_ref)
   # Resolved once, in the main checkout: HEAD (no origin, no desk.base) would
   # mean each slot's own HEAD, so it counts as no base at all.
   bsha=
   [[ $base != HEAD ]] && bsha=$(git -C "$main" rev-parse -q --verify "$base^{commit}" 2>/dev/null || true)
-  while read -r wt; do
-    pid=$(holder "$wt")
-    state=free; [[ $pid ]] && state=open
-    if [[ ! -e $wt ]]; then
-      printf '%-5s %-7s %-14s %s\n' "$state" "${pid:--}" "$(basename "$wt")" missing
-      continue
+  read_worktrees
+  # Ahead and behind for every branch from one git call; a detached worktree, or
+  # a git older than 2.41, is counted in status_check.
+  declare -A AB=() counts=() PIDS=() MARK=() CHECK=()
+  if [[ $bsha ]]; then
+    while read -r ref ahead behind; do
+      [[ $behind ]] && counts[$ref]="$ahead ${behind%$'\r'}"
+    done < <(git -C "$main" for-each-ref --format="%(refname) %(ahead-behind:$bsha)" refs/heads 2>/dev/null || true)
+  fi
+  # git status is the slow part, so it runs only for the rows that will show.
+  shown=() todo=()
+  for wt in "${WTS[@]}"; do
+    find_holder "$wt"; PIDS[$wt]=$HOLDER
+    find_kept "$wt"
+    if [[ ${LOCKED[$wt]:-} ]]; then MARK[$wt]=locked; elif [[ $KEPT ]]; then MARK[$wt]=kept; fi
+    [[ ${BRANCH[$wt]} ]] && AB[$wt]=${counts[refs/heads/${BRANCH[$wt]}]:-}
+    [[ $status_open && ! $HOLDER ]] && continue
+    if [[ $status_stale ]]; then
+      [[ $wt != "$main" && ! $HOLDER && ! ${MARK[$wt]:-} ]] || continue
+      [[ ! -e $wt || ! ${AB[$wt]:-} || ${AB[$wt]} == '0 '* ]] || continue
     fi
-    b=$(git -C "$wt" symbolic-ref -q --short HEAD || echo '(detached)')
-    ab='?'
-    if [[ $bsha ]] && counts=$(git -C "$wt" rev-list --left-right --count "HEAD...$bsha" 2>/dev/null); then
-      read -r ahead behind <<< "$counts"
-      ab="+$ahead -$behind"
+    shown+=("$wt")
+    [[ -e $wt ]] && todo+=("$wt")
+  done
+  if ((${#todo[@]})); then par status_check "${todo[@]}"; fi
+  for i in "${!todo[@]}"; do
+    CHECK[${todo[$i]}]='?'
+    [[ ${PAR_OK[$i]} ]] && CHECK[${todo[$i]}]=${PAR_OUT[$i]}
+  done
+  rows=()
+  for wt in "${shown[@]}"; do
+    pid=${PIDS[$wt]:--} mark=${MARK[$wt]:--} b=${BRANCH[$wt]:-(detached)}
+    ahead= behind=
+    if [[ ${CHECK[$wt]:-} ]]; then
+      read -r dirty ahead behind <<< "${CHECK[$wt]}"
+      [[ ${AB[$wt]:-} ]] && read -r ahead behind <<< "${AB[$wt]}"
+    else
+      dirty=missing
     fi
-    clean=clean; [[ -z $(git -C "$wt" status --porcelain 2>/dev/null) ]] || clean=dirty
-    printf '%-5s %-7s %-14s %-24s %-9s %s\n' "$state" "${pid:--}" "$(basename "$wt")" "$b" "$ab" "$clean"
-  done < <(worktrees)
+    ahead=${ahead:--} behind=${behind:--}
+    if [[ $status_stale && $dirty != missing ]]; then
+      [[ $dirty == clean && $ahead == 0 ]] || continue
+    fi
+    state=free; [[ $pid != - ]] && state=open
+    if [[ $status_json ]]; then
+      [[ $pid == - ]] && pid=null
+      [[ $ahead == - ]] && ahead=null
+      [[ $behind == - ]] && behind=null
+      jb=null; [[ ${BRANCH[$wt]} ]] && jb=$(json_str "$b")
+      jd=$dirty; [[ $dirty == '?' ]] && jd=unknown
+      jm=null; [[ $mark != - ]] && jm="\"$mark\""
+      rows+=("{\"path\":$(json_str "${RAW[$wt]}"),\"slot\":$(json_str "${wt##*/}"),\"tab\":\"$state\",\"pid\":$pid,\"branch\":$jb,\"ahead\":$ahead,\"behind\":$behind,\"state\":\"$jd\",\"mark\":$jm}")
+    elif [[ $dirty == missing ]]; then
+      printf '%-5s %-7s %-14s %s%s\n' "$state" "$pid" "${wt##*/}" missing "${MARK[$wt]:+  ${MARK[$wt]}}"
+    else
+      ab='?'; [[ $ahead != - ]] && ab="+$ahead -$behind"
+      printf '%-5s %-7s %-14s %-24s %-9s %s%s\n' "$state" "$pid" "${wt##*/}" "$b" "$ab" "$dirty" "${MARK[$wt]:+  ${MARK[$wt]}}"
+    fi
+  done
   # Each worktree has its own FETCH_HEAD, and slots are where people fetch,
   # so the newest of them all is the last fetch.
   common=$(upath "$(git -C "$main" rev-parse --path-format=absolute --git-common-dir)")
   newest=0
-  for fh in "$common/FETCH_HEAD" "$common"/worktrees/*/FETCH_HEAD; do
-    [[ -f $fh ]] || continue
-    t=$(stat -c %Y "$fh"); ((t > newest)) && newest=$t
-  done
+  while read -r t; do
+    ((t > newest)) && newest=$t
+  done < <(stat -c %Y "$common/FETCH_HEAD" "$common"/worktrees/*/FETCH_HEAD 2>/dev/null || true)
+  if [[ $status_json ]]; then
+    mins=null
+    ((newest)) && mins=$(( ($(date +%s) - newest) / 60 ))
+    printf '{"base":%s,"lastFetchMinutes":%s,"worktrees":[' "$([[ $bsha ]] && json_str "$base" || echo null)" "$mins"
+    (IFS=,; printf '%s' "${rows[*]}")
+    echo ']}'
+    exit 0
+  fi
   if ((newest)); then
     mins=$(( ($(date +%s) - newest) / 60 ))
     if ((mins < 120)); then ago="$mins min"
@@ -652,11 +830,23 @@ if [[ $init ]]; then
   exec node "$(cygpath -m "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib/init.mjs")"     --repo "$(cygpath -m "$main")" --base "$(base_ref)" --wt-profile-file "$(cygpath -m "$WT_PROFILE_FILE")"
 fi
 
+# What --prune needs to know of worktree $1, one line each: why it must stay
+# (empty: it can go), why it is safe to remove, and its branch.
+prune_check() {
+  local why b=
+  # Both print nothing for "safe", so one that died must not pass for it.
+  why=$(keep_reason "$1") || return 1
+  [[ $why ]] && { printf '%s\n\n\n' "$why"; return; }
+  [[ -e $1 ]] && b=$(git -C "$1" symbolic-ref -q --short HEAD) || true
+  printf '\n%s\n%s\n' "$(safe_reason "$1")" "$b"
+}
+
 if [[ $prune ]]; then
   need_repo
   fetch_once
   base=$(base_ref)
-  mapfile -t all < <(worktrees)
+  read_worktrees
+  all=("${WTS[@]}")
   targets=()
   if ((${#specs[@]})); then
     for t in "${specs[@]}"; do
@@ -672,17 +862,19 @@ if [[ $prune ]]; then
   fi
 
   doomed=() branches=() reasons=()
-  for wt in "${targets[@]}"; do
-    why=$(keep_reason "$wt")
-    if [[ $why && ! ($force && ${#specs[@]} -gt 0 && $wt != "$main") ]]; then
-      ((${#specs[@]})) && warn "keeping $wt: $why"
+  par prune_check "${targets[@]}"
+  for i in "${!targets[@]}"; do
+    wt=${targets[$i]}
+    { read -r why; read -r safe; read -r b; } <<< "${PAR_OUT[$i]}"$'\n\n\n'
+    # An empty reason means "safe to remove", so a check that did not finish is a reason to keep.
+    [[ ${PAR_OK[$i]} ]] || why="it could not be checked"
+    if [[ $why && ( ${LOCKED[$wt]:-} || ! ($force && ${#specs[@]} -gt 0 && $wt != "$main") ) ]]; then
+      ((${#specs[@]})) && warn "keeping $wt: $why${LOCKED[$wt]:+ (git worktree unlock it first)}"
       continue
     fi
     doomed+=("$wt")
-    if [[ $why ]]; then reasons+=("removed by --force ($why)"); else reasons+=("$(safe_reason "$wt")"); fi
     # The branch goes too only when its work is proven safe, never on --force.
-    b=
-    [[ -z $why && -e $wt ]] && b=$(git -C "$wt" symbolic-ref -q --short HEAD) || true
+    if [[ $why ]]; then reasons+=("removed by --force ($why)") b=; else reasons+=("$safe"); fi
     branches+=("$b")
   done
   ((${#doomed[@]})) || { echo "nothing to prune"; exit 0; }
@@ -695,16 +887,22 @@ if [[ $prune ]]; then
     read -rp "Remove ${#doomed[@]} worktree(s)? [y/N] " answer
     [[ $answer == [yY]* ]] || exit 0
   fi
+  # One that will not go, such as a folder with a file still in use, must not
+  # stop the rest; its branch stays with it.
+  stuck=0
   for i in "${!doomed[@]}"; do
     wt=${doomed[$i]}
-    if [[ -e $wt ]]; then
-      git -C "$main" worktree remove ${force:+--force} "$wt"
+    if [[ -e $wt ]] && ! git -C "$main" worktree remove ${force:+--force} "$wt"; then
+      warn "could not remove $wt"
+      stuck=$((stuck + 1))
+      continue
     fi
     [[ ${branches[$i]} ]] && git -C "$main" branch -q -D "${branches[$i]}"
   done
   git -C "$main" worktree prune
   rmdir "$pool" 2>/dev/null || true
-  echo "pruned ${#doomed[@]}"
+  echo "pruned $((${#doomed[@]} - stuck))"
+  ((stuck == 0)) || exit 1
   exit 0
 fi
 
@@ -728,7 +926,7 @@ specs=("${expanded[@]}")
 if [[ $prompt_set || $prompt_file ]]; then
   ((${#specs[@]} == 1)) || die "--prompt opens one tab; this run opens ${#specs[@]}"
   mkdir -p "$PROMPTS"
-  prompt_copy=$(mktemp "$PROMPTS/XXXXXXXX.md")
+  prompt_copy=$(mktemp "$PROMPTS/desk-XXXXXXXX.md")
   # Removed again if the run dies before it hands the tab to wt.exe.
   trap 'rm -f "$prompt_copy"' EXIT
   if [[ $prompt_file ]]; then cp "$prompt_file" "$prompt_copy"; else printf '%s' "$prompt_text" > "$prompt_copy"; fi
@@ -842,7 +1040,7 @@ for spec in "${specs[@]}"; do
         fresh=1
         break
       elif [[ ! -e $dir/.git ]]; then
-        die "$dir exists but is not a worktree"
+        warn "skipping $role$n: exists but is not a worktree"
       elif why=$(unsafe "$dir"); [[ $why ]]; then
         warn "skipping $role$n: $why"
       else
@@ -879,11 +1077,38 @@ for spec in "${specs[@]}"; do
          "$launcher" "$self" "${hold[@]}")
 done
 
+# Clears what closed tabs left behind: registry entries whose shell is gone, and
+# desk's own brief copies from more than a week ago (a tab deletes its copy when
+# claude exits, but not when it is closed first). The entries are listed before
+# the processes, so a tab that registers in between is never taken for a dead
+# one. Only names desk makes are touched, and no failure stops the tabs.
+sweep_leftovers() {
+  local dir=${DESK_TABS_DIR:-$HOME/.config/desk/tabs} f live
+  local -a entries=() dead=()
+  for f in "$dir"/*; do
+    [[ -f $f && ${f##*/} =~ ^[0-9]+$ ]] && entries+=("$f")
+  done
+  if ((${#entries[@]})); then
+    # Both pids of every bash: --hold registers the Windows one, or its own when it has none.
+    live=$(ps -W 2>/dev/null | awk '/bash(\.exe)?\r?$/ { o = ($1 ~ /^[0-9]+$/) ? 0 : 1; print $(4 + o); print $(1 + o) }') || live=
+    if [[ $live ]]; then
+      live=" ${live//$'\n'/ } "
+      for f in "${entries[@]}"; do
+        [[ $live == *" ${f##*/} "* ]] || dead+=("$f")
+      done
+      ((${#dead[@]})) && rm -f "${dead[@]}"
+    fi
+  fi
+  [[ -d $PROMPTS ]] && find "$PROMPTS" -maxdepth 1 -type f -name 'desk-????????.md' -mtime +6 -delete
+  return 0
+}
+
 if [[ $print ]]; then
   trap - EXIT   # the printed command names the copy, so it stays
   printf '%s\n' "${notes[@]}"
   printf '%q ' wt.exe -w "$name" "${args[@]}"; echo
 else
+  sweep_leftovers 2>/dev/null || true
   wt.exe -w "$name" "${args[@]}"
   trap - EXIT   # the tab owns the copy now
 fi

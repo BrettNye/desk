@@ -166,7 +166,16 @@ free  -       feature2       (detached)               +0 -4     clean
 last fetch: 25 min ago
 ```
 
-The base branch is `desk.base` if you set it, else the default branch. `--status` does not fetch, so the counts are as of the last fetch, shown on the last line. `?` means the base branch could not be found, and `missing` means the worktree's folder is gone.
+The base branch is `desk.base` if you set it, else the default branch. `--status` does not fetch, so the counts are as of the last fetch, shown on the last line. `?` in place of the counts means the base branch could not be found, `?` in place of `clean` means git could not read the worktree, and `missing` means its folder is gone. A worktree that `--prune` leaves alone is marked `locked` or `kept` (see below).
+
+In a big repo with many worktrees the full list takes a while, because git has to check every file. To see less, faster:
+
+```
+desk --status --open
+desk --status --stale
+```
+
+`--open` shows only the worktrees open in a tab. `--stale` shows only closed, clean worktrees with no commits of their own, and those whose folder is gone. Add `--json` to any of these to get the rows as JSON for a script.
 
 Remove the worktrees you no longer need:
 
@@ -176,7 +185,17 @@ desk --prune
 
 `--prune` lists the worktrees it would remove and asks first. It only removes worktrees that are closed, have no changes, and whose work is safe: merged into the default branch, or still held by another branch, remote branch or tag. A branch whose remote branch was deleted is not enough: if its commits are nowhere else, it stays until you remove it by name with `--force` (its branch is kept even then). Add `--yes` to skip the question. Each worktree in the list says why it is safe to remove: merged into the base branch, held by another branch or tag, or removed by `--force`.
 
-desk also lists the open tabs in `~/.config/desk/tabs`, one file per open tab.
+If a worktree cannot be removed, for example because a program still has one of its files open, desk says so and goes on with the rest.
+
+Some worktrees may belong to another tool, or to a job that runs outside a desk tab. desk cannot see that they are in use. To make `--prune` leave them alone, give it their folder names, with `*` for any text:
+
+```
+git config --add desk.keep "review-*"
+```
+
+To remove one of them anyway, name it with `--force`. A worktree locked with `git worktree lock` is always left alone until you unlock it.
+
+desk also lists the open tabs in `~/.config/desk/tabs`, one file per open tab. When you open tabs, desk deletes the files of tabs that have closed, and its own copies of briefs that are more than 7 days old.
 
 ## Windows Terminal profile
 
