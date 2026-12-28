@@ -21,6 +21,7 @@ const HEADINGS = [
   '## Roles and groups',
   '## Starting a tab on a prompt',
   '## Cleaning up',
+  '## Tab signals',
   '## Windows Terminal profile',
   '## Several Claude accounts',
   '## MCP profiles',
@@ -47,14 +48,14 @@ function fences(text) {
   return out;
 }
 
-test('README has its twelve sections in order', () => {
+test('README has its thirteen sections in order', () => {
   const headings = README().split('\n').filter((l) => l.startsWith('## '));
   assert.deepEqual(headings, HEADINGS);
 });
 
 test('every option the README shows appears in --help', () => {
   const help = spawnSync(BASH, [SCRIPT, '--help'], { encoding: 'utf8' }).stdout;
-  for (const opt of ['--init', '--doctor', '--wt-profile', '--status', '--prune', '--roles', '--register', '--group', '--print', '--prompt', '--prompt-file', '--here']) {
+  for (const opt of ['--init', '--doctor', '--wt-profile', '--status', '--prune', '--roles', '--register', '--group', '--print', '--prompt', '--prompt-file', '--here', '--open', '--stale', '--json', '--signals']) {
     assert.ok(README().includes(opt), `README shows ${opt}`);
     assert.ok(help.includes(opt), `--help lists ${opt}`);
   }

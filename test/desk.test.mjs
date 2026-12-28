@@ -52,6 +52,7 @@ delete process.env.DESK_TAB;
 const NO_DESKD = join(dirname(ROLES), 'no-deskd.json');
 const NO_MCP = join(dirname(ROLES), 'no-mcp');
 const NO_CONTEXTS = join(dirname(ROLES), 'no-contexts.json');
+const NO_SIGNALS = join(dirname(ROLES), 'no-signals.json');
 const NO_WT = join(dirname(ROLES), 'no-wt-profile');
 
 // The environment of a desk.sh run: no contexts file (a set DESK_CONTEXTS is final, so neither home
@@ -59,7 +60,7 @@ const NO_WT = join(dirname(ROLES), 'no-wt-profile');
 function deskEnv(extra = {}) {
   return { ...process.env, DESK_ROLES: ROLES, DESK_GROUPS: GROUPS, DESKD_CONFIG: NO_DESKD,
     DESK_MCP_DIR: NO_MCP, DESK_CONTEXTS: NO_CONTEXTS, DESK_WT_PROFILE_FILE: NO_WT,
-    DESK_PROMPTS: PROMPTS, ...extra };
+    DESK_PROMPTS: PROMPTS, DESK_SIGNALS_FILE: NO_SIGNALS, ...extra };
 }
 
 function deskWith(extra, repo, ...args) {
@@ -1514,4 +1515,41 @@ test('opening tabs clears dead tab entries and old brief copies, and nothing els
     assert.deepEqual(readdirSync(tabs).sort(), [pid, 'notes.txt'].sort());
     assert.deepEqual(readdirSync(prompts).sort(), ['desk-bbbbbbbb.md', 'projects.md']);
   } finally { stop(); }
+});
+
+test('--signals on hands every tab the hooks, in the profile file when it has one; off stops it', () => {
+  resetRoles();
+  const t = ctxFixture();
+  const file = join(t.root, 'signals.json');
+  const env = { DESK_SIGNALS_FILE: file };
+  assert.equal(t.run(['--register', 'bug', '--mcp', 'tickets']).code, 0);
+  assert.match(desk(t.repo, '--signals', 'maybe').err, /--signals needs on or off/);
+  assert.doesNotMatch(t.run(['--print', 'spec'], env).out, / signals(=|$)/m);
+  const on = deskWith(env, t.repo, '--signals', 'on');
+  assert.equal(on.code, 0, on.err);
+  assert.ok(JSON.parse(readFileSync(file, 'utf8')).hooks.Stop);
+  const r = t.run(['--print', 'bug', 'spec'], env);
+  assert.equal(r.code, 0, r.err);
+  assert.equal((r.out.match(/ signals=\S+signals\.json/g) || []).length, 2, r.out);
+  assert.match(r.out, /^tab spec: .* · signals$/m);
+  const s = JSON.parse(readFileSync(r.out.match(/ mcp=(\S+)/)[1], 'utf8'));
+  assert.ok(s.hooks.Stop && s.deniedMcpServers.length, 'one file carries both');
+  assert.equal(deskWith(env, t.repo, '--signals', 'off').code, 0);
+  assert.ok(!existsSync(file));
+  assert.doesNotMatch(t.run(['--print', 'spec'], env).out, / signals(=|$)/m);
+  resetRoles();
+});
+
+test('--hold signals= passes its file, or the profile file when there is one, and keeps the exit code', () => {
+  let r = hold(['bug', '#E67E22', '#111111', 'signals=C:/s/signals.json'],
+    'claude hi; claude --settings x\nclaude() { :; }; unset -f claude\necho "mcp=[$DESK_MCP_SETTINGS]"\n');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^ARG\[--settings\]\nARG\[C:\/s\/signals\.json\]\nARG\[hi\]$/m);
+  assert.match(r.err, /^desk: your --settings replaces this tab's signals$/m);
+  assert.match(r.out, /^mcp=\[\]$/m);
+  assert.ok(!r.out.includes('\u001b]9;4'), 'nothing is drawn when stdout is no terminal');
+  r = hold(['bug', '#E67E22', '#111111', 'mcp=C:/m/tickets.json', 'signals=C:/s/signals.json'],
+    'claude hi\necho "exit 7" > "$HOME/bin/claude"\nclaude hi; echo "rc=$?"\n');
+  assert.match(r.out, /^ARG\[C:\/m\/tickets\.json\]\nARG\[hi\]$/m);
+  assert.match(r.out, /^rc=7$/m);
 });

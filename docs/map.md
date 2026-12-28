@@ -6,11 +6,12 @@ Where everything is. A doc or file missing from here is a bug: add it.
 
 | Path | What it is |
 |---|---|
-| `desk.sh` | The tool: option parsing, slots and worktrees, tab locks, roles and groups, prompt handoff and `--here`, `--status`, `--prune`, and the `--hold` side that runs inside each new tab. The header comment is the full reference and `--help` prints it. |
+| `desk.sh` | The tool: option parsing, slots and worktrees, tab locks, roles and groups, prompt handoff and `--here`, `--status`, `--prune`, and the sweep of what closed tabs left, and the `--hold` side that runs inside each new tab. The header comment is the full reference and `--help` prints it. |
 | `desk`, `desk.cmd` | Launchers: `desk` for Git Bash, `desk.cmd` for PowerShell and cmd (finds Git Bash, or `DESK_BASH`). |
 | `lib/contexts.mjs` | Reads the contexts file (`DESK_CONTEXTS`, `~/.config/desk/contexts.json`, older `deskd.json`) and picks the context for a repo. |
 | `lib/tab-context.mjs` | CLI `desk.sh` calls per tab: resolves the account, writes the MCP deny-list settings file; `--scan` for `--mcp-scan`. |
 | `lib/mcp-profiles.mjs` | MCP profile files (`~/.config/desk/mcp/<name>.json`): load, validate, build the deny-list. |
+| `lib/signals.mjs` | Tab signals: the Claude Code hooks that draw a session's state as the ring in its tab header, and the settings file that carries them. |
 | `lib/claude-bin.mjs` | Finds the `claude` binary and kills its process tree on Windows. |
 | `lib/init.mjs`, `lib/init-agent.mjs`, `lib/init-files.mjs` | `desk --init`: the walk-through, Claude's read-only suggestions, and the file-check fallback. |
 | `test/` | `node:test` files. `desk.test.mjs` runs the real `desk.sh` against temp repos; `name-rule.mjs` is the shared hygiene matcher (not a test). |

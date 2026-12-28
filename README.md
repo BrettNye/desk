@@ -197,6 +197,29 @@ To remove one of them anyway, name it with `--force`. A worktree locked with `gi
 
 desk also lists the open tabs in `~/.config/desk/tabs`, one file per open tab. When you open tabs, desk deletes the files of tabs that have closed, and its own copies of briefs that are more than 7 days old.
 
+## Tab signals
+
+With several sessions running, desk can show in each tab what its Claude session is doing:
+
+```
+desk --signals on
+```
+
+Tabs you open after that show a ring in the tab header:
+
+| Ring | Meaning |
+|---|---|
+| spinning | Claude is working |
+| yellow | Claude is waiting for you: a permission prompt or a question |
+| full | Claude has finished, and it is your turn |
+| red | the turn stopped on an error |
+
+A permission prompt turns the ring yellow after about six seconds, so one you answer at once does not. After you answer, the ring spins again when the tool has finished.
+
+desk does this with Claude Code hooks that it passes to the sessions in its own tabs. They run beside any hooks you have, and desk does not change your Claude settings. If you start `claude` with your own `--settings`, that session shows no ring.
+
+`desk --signals off` turns it off for tabs you open after that.
+
 ## Windows Terminal profile
 
 By default the tabs use your default Windows Terminal profile. To choose another profile for all desk tabs, save its name:
