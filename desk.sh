@@ -17,6 +17,7 @@
 #   desk.sh --group NAME --roles LIST      save a group
 #   desk.sh [--repo PATH] [--print] --group NAME   open one
 #   desk.sh --groups | --ungroup NAME
+#   desk.sh --signals on|off       show each session's state as a ring in its tab
 #   desk.sh --wt-profile NAME      save NAME as the Windows Terminal profile of every tab ('' clears)
 #
 # A LIST is comma-separated, and each * on a role opens one more of it:
@@ -109,6 +110,14 @@
 # profile. When the profile can't be resolved, one desk: warning says why and
 # the tab opens as if it had none. --print shows each tab's account and
 # profile with its kept and blocked counts and the server list's age.
+#
+# --signals on makes every claude session in a tab opened from then on draw its
+# state in the tab header: a spinning ring while it works, half when it waits for
+# you, full when it is done, a quarter when the turn failed. The hooks that
+# do it ride in the tab's own --settings file (~/.config/desk/signals.json, or
+# the MCP profile's), beside the hooks you have; no settings file of yours is
+# touched. A --settings of your own replaces them. --signals off stops it for
+# tabs opened after.
 set -euo pipefail
 
 declare -A COLOR=(
@@ -125,7 +134,7 @@ warn() { echo "desk: $*" >&2; }
 upath() { cygpath -u "$1"; }
 
 # Runs inside the new tab: --hold ROLE COLOR TEXT [lock] [setup]
-# [account=PATH] [mcp=FILE] [prompt=FILE]. exec keeps the pid, so the lock stays valid for
+# [account=PATH] [mcp=FILE] [signals=FILE] [prompt=FILE]. exec keeps the pid, so the lock stays valid for
 # the life of the interactive shell and goes stale on its own when it exits.
 # The prompt draws the role as a segment in DESK_COLOR, the tab's own colour,
 # with its label in DESK_TEXT. setup runs the repo's desk.setup here, in the
@@ -133,16 +142,19 @@ upath() { cygpath -u "$1"; }
 # failure still opens the shell. The tokens are read one by one, so account=
 # and mcp= values may hold spaces: account= becomes CLAUDE_CONFIG_DIR (an
 # empty one unsets it: the default account), and mcp= a settings file that
-# the claude function below passes to every session. prompt= names a brief
+# the claude function below passes to every session. signals= says tab signals
+# are on; its file is that settings file when there is no mcp=, whose own file
+# has the hooks already. prompt= names a brief
 # file: the shell first runs claude on its text, once, then stays interactive.
 if [[ ${1:-} == --hold ]]; then
-  hold_lock= hold_setup= hold_acctset= hold_account= hold_mcp= hold_prompt=
+  hold_lock= hold_setup= hold_acctset= hold_account= hold_mcp= hold_signals= hold_prompt=
   for tok in "${@:5}"; do
     case $tok in
       lock) hold_lock=1 ;;
       setup) hold_setup=1 ;;
       account=*) hold_acctset=1 hold_account=${tok#account=} ;;
       mcp=*) hold_mcp=${tok#mcp=} ;;
+      signals=*) hold_signals=${tok#signals=} ;;
       prompt=*) hold_prompt=${tok#prompt=} ;;
     esac
   done
@@ -171,24 +183,31 @@ if [[ ${1:-} == --hold ]]; then
   tab_acct=${tab_acct%/}
   tab_acct=${tab_acct##*/}
   { mkdir -p "$tabs_dir" && printf '%s %s\n' "$tab_pid" "${tab_acct:-default}" > "$tabs_dir/$tab_pid"; } 2>/dev/null || true
-  # The role's MCP profile: every claude session gets the deny-list file via
+  # The tab's settings: every claude session gets the MCP deny-list, the signal
+  # hooks or both in one file via
   # --settings, except subcommands, which take no session settings. A
   # --settings of the user's own replaces it whole rather than relying on how
   # two of them would merge. A function, unlike an alias, reaches subshells
   # and aliases that call claude; `command claude` bypasses it.
-  if [[ $hold_mcp ]]; then
-    export DESK_MCP_SETTINGS=$hold_mcp
+  if [[ $hold_mcp || $hold_signals ]]; then
+    [[ $hold_mcp ]] && export DESK_MCP_SETTINGS=$hold_mcp
+    export DESK_TAB_SETTINGS=${hold_mcp:-$hold_signals} DESK_SIGNALS=${hold_signals:+on}
     claude() {
-      local a
+      local a rc=0
       for a in "$@"; do
         if [[ $a == --settings || $a == --settings=* ]]; then
-          echo "desk: your --settings replaces this tab's MCP profile" >&2
+          if [[ ${DESK_MCP_SETTINGS:-} ]]; then echo "desk: your --settings replaces this tab's MCP profile" >&2
+          else echo "desk: your --settings replaces this tab's signals" >&2; fi
           command claude "$@"; return
         fi
       done
       case ${1:-} in
         mcp|auth|config|doctor|update|install|plugin|setup-token|migrate-installer) command claude "$@" ;;
-        *) command claude --settings "$DESK_MCP_SETTINGS" "$@" ;;
+        *)
+          command claude --settings "$DESK_TAB_SETTINGS" "$@" || rc=$?
+          # A session that was killed, or closed before its last hook ran, leaves its ring.
+          if [[ $DESK_SIGNALS && -t 1 ]]; then printf '\033]9;4;0;0\007'; fi
+          return "$rc" ;;
       esac
     }
     export -f claude
@@ -283,7 +302,7 @@ find_holder() {
 holder() { find_holder "$1"; [[ $HOLDER ]] && echo "$HOLDER"; return 0; }
 
 repo=. force= print= status= prune= yes= register= color= nowt= unregister= roles=
-status_open= status_stale= status_json=
+signals= status_open= status_stale= status_json=
 group= list= groups= ungroup= mcp= nomcp= mcpprofiles= mcpscan= init= doctor=
 prompt_set= prompt_text= prompt_file= prompt_copy= here= here_dir=
 specs=()
@@ -317,6 +336,8 @@ while (($#)); do
     --group) group=${2:?--group needs a name}; shift 2 ;;
     --groups) groups=1; shift ;;
     --ungroup) ungroup=${2:?--ungroup needs a group name}; shift 2 ;;
+    --signals)
+      signals=${2:-}; [[ $signals == on || $signals == off ]] || die "--signals needs on or off"; shift 2 ;;
     --wt-profile) wtp_set=1; wtp=${2?--wt-profile needs a name ('' clears)}; shift 2 ;;
     -h|--help) awk 'NR>=3 && !/^#/ {exit} NR>=3' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1" ;;
@@ -429,6 +450,19 @@ if [[ ${wtp_set:-} ]]; then
     rm -f "$WT_PROFILE_FILE"
     echo "tabs use the default Windows Terminal profile"
   fi
+  exit 0
+fi
+
+# The settings file of a tab with signals and no MCP profile. It exists exactly
+# when signals are on, so it is the switch too.
+SIGNALS_FILE=${DESK_SIGNALS_FILE:-$HOME/.config/desk/signals.json}
+if [[ $signals == on ]]; then
+  node "$(cygpath -m "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib/signals.mjs")" "$(cygpath -m "$SIGNALS_FILE")" || exit 1
+  echo "tab signals on, for tabs opened from now"
+  exit 0
+elif [[ $signals == off ]]; then
+  rm -f "$SIGNALS_FILE"
+  echo "tab signals off, for tabs opened from now"
   exit 0
 fi
 
@@ -684,11 +718,13 @@ safe_reason() {
 
 # Rescans under the account a tab here would get, lists the servers, and
 # rewrites the settings files already written for that account and repo.
+sigargs=()
+[[ -f $SIGNALS_FILE ]] && sigargs=(--signals "$(cygpath -m "$SIGNALS_FILE")")
 if [[ $mcpscan ]]; then
   need_repo
   DESK_MCP_DIR=$(cygpath -m "$MCP_DIR") exec node \
     "$(cygpath -m "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib/tab-context.mjs")" \
-    --scan --repo "$(cygpath -m "$main")"
+    --scan --repo "$(cygpath -m "$main")" "${sigargs[@]}"
 fi
 
 # Read-only checks of the machine, then of the repo when run inside one; exits 1
@@ -950,7 +986,7 @@ for spec in "${specs[@]}"; do
   p=$(profile_for "${spec%%:*}")
   [[ $p ]] && wanted[$p]=1
 done
-acctset= account= servers_age=
+acctset= account= servers_age= sigfile=
 # The contexts file to read, or nothing for "no contexts" (the rule lib/contexts.mjs uses): a set
 # $DESK_CONTEXTS is final, else ~/.config/desk/contexts.json, else a set $DESKD_CONFIG is final,
 # else ~/.config/desk/deskd.json.
@@ -961,13 +997,13 @@ contexts_file() {
   [[ -f $HOME/.config/desk/deskd.json ]] && echo "$HOME/.config/desk/deskd.json"
   return 0
 }
-if ((${#wanted[@]})) || [[ ${DESK_ACCOUNT+x} || $(contexts_file) ]]; then
+if ((${#wanted[@]} + ${#sigargs[@]})) || [[ ${DESK_ACCOUNT+x} || $(contexts_file) ]]; then
   pargs=()
   for p in "${!wanted[@]}"; do pargs+=(--profile "$p"); done
   rc=0
   ctx=$(DESK_MCP_DIR=$(cygpath -m "$MCP_DIR") node \
       "$(cygpath -m "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib/tab-context.mjs")" \
-      --repo "$(cygpath -m "${main:-$(realpath "$repo")}")" "${pargs[@]}") || rc=$?
+      --repo "$(cygpath -m "${main:-$(realpath "$repo")}")" "${sigargs[@]}" "${pargs[@]}") || rc=$?
   if ((rc)); then
     warn "tab-context failed (exit $rc); tabs open without MCP profiles or a chosen account"
     ctx=
@@ -976,6 +1012,7 @@ if ((${#wanted[@]})) || [[ ${DESK_ACCOUNT+x} || $(contexts_file) ]]; then
     case $k in
       account) acctset=1 account=${f1%$'\r'} ;;
       servers) servers_age=$f1 ;;
+      signals) sigfile=${f1%$'\r'} ;;
       mcp) MFILE[$f1]=$f2 MKEPT[$f1]=$f3 MBLOCKED[$f1]=$f4 MSKIP[$f1]=${f5%$'\r'} ;;
     esac
   done <<< "$ctx"
@@ -1065,6 +1102,10 @@ for spec in "${specs[@]}"; do
   if [[ $p && ${MFILE[$p]:-} ]]; then
     hold+=("mcp=${MFILE[$p]}")
     desc="mcp $p (${MKEPT[$p]} kept, ${MBLOCKED[$p]} blocked)${ovset:+ (desk.mcp)}${MSKIP[$p]:+ · skipped ${MSKIP[$p]}}${servers_age:+ · servers ${servers_age}d old}"
+  fi
+  if [[ $sigfile ]]; then
+    hold+=("signals=$sigfile")
+    desc+=" · signals"
   fi
   if [[ $prompt_copy ]]; then
     hold+=("prompt=$(cygpath -m "$prompt_copy")")
