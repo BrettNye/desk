@@ -1,7 +1,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -77,10 +77,10 @@ function lock(worktree, pid) {
 }
 
 // A live bash that prints its own (MSYS) pid. It waits on sleep rather than
-// exec-ing it, so the holder's bash check passes, and kills sleep when stopped
+// exec-ing it (long enough for a slow machine), so the holder's bash check passes, and kills sleep when stopped
 // so no orphan holds the pipe open. Stop it by MSYS pid, not the Windows wrapper.
 async function liveBash() {
-  const child = spawn(BASH, ['-c', 'echo $$; sleep 60 & trap "kill $!" TERM; wait']);
+  const child = spawn(BASH, ['-c', 'echo $$; sleep 600 & trap "kill $!" TERM; wait']);
   const pid = await new Promise((resolve) => child.stdout.once('data', (d) => resolve(d.toString().trim())));
   return { pid, stop: () => spawnSync(BASH, ['-c', `kill ${pid}`]) };
 }
@@ -1367,4 +1367,151 @@ test('--here needs a desk tab and takes no roles', () => {
   const { repo } = fixture();
   assert.match(deskWith({ DESK_ROLE: '' }, repo, '--print', '--here').err, /--here runs from a desk tab/);
   assert.match(deskWith({ DESK_ROLE: 'bug' }, repo, '--print', '--here', 'bug').err, /--here takes no roles/);
+});
+
+test('--prune leaves a worktree locked with git alone, even by name with --force', () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'spec', 'bug').code, 0);
+  git(repo, 'worktree', 'lock', '--reason', 'a review is running', join(pool, 'spec1'));
+  let r = desk(repo, '--prune', '--yes', '--force', 'spec1');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /keeping \S+spec1: locked: a review is running \(git worktree unlock it first\)/);
+  r = desk(repo, '--prune', '--yes');
+  assert.match(r.out, /pruned 1/);
+  assert.ok(existsSync(join(pool, 'spec1')));
+  assert.ok(!existsSync(join(pool, 'bug1')));
+});
+
+test('--prune leaves worktrees matching desk.keep alone unless named with --force', () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'spec').code, 0);
+  for (const n of ['review-7', 'gate-7']) git(repo, 'worktree', 'add', '-q', '--detach', join(pool, n));
+  git(repo, 'config', '--add', 'desk.keep', 'review-*');
+  git(repo, 'config', '--add', 'desk.keep', 'gate-?');
+  let r = desk(repo, '--prune', '--yes');
+  assert.match(r.out, /pruned 1/);
+  assert.ok(existsSync(join(pool, 'review-7')) && existsSync(join(pool, 'gate-7')));
+  r = desk(repo, '--prune', '--yes', 'review-7');
+  assert.match(r.err, /keeping \S+review-7: desk\.keep review-\*/);
+  r = desk(repo, '--prune', '--yes', '--force', 'review-7');
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!existsSync(join(pool, 'review-7')));
+});
+
+test('--prune and --status never take a worktree git status fails on for a clean one', () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'spec').code, 0);
+  const gitDir = git(join(pool, 'spec1'), 'rev-parse', '--path-format=absolute', '--git-dir');
+  writeFileSync(join(gitDir, 'index'), 'not an index');
+  let r = desk(repo, '--status');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^free  -\s+spec1\s+\(detached\)\s+\+0 -0\s+\?$/m);
+  r = desk(repo, '--prune', '--yes', 'spec1');
+  assert.match(r.err, /keeping \S+spec1: git status fails there/);
+  assert.ok(existsSync(join(pool, 'spec1')));
+});
+
+test('--prune keeps an unmerged branch when desk.base does not resolve', () => {
+  const { repo, pool } = pruneFixture();
+  git(repo, 'config', 'desk.base', 'origin/nope');
+  const r = desk(repo, '--prune', '--yes', 'wip');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /keeping \S+wip: branch wip cannot be compared with origin\/nope/);
+  assert.ok(existsSync(join(pool, 'wip')));
+  assert.ok(branches(repo).includes('wip'));
+});
+
+test('--prune goes on past a worktree it cannot remove, and keeps its branch', () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'feature:stuck', 'spec').code, 0);
+  // git refuses only this one; every other call goes through.
+  const r = spawnSync(BASH, ['-c',
+    'git() { [[ "$*" == *"worktree remove"*stuck ]] && return 1; command git "$@"; }; export -f git; bash "$0" "$@"',
+    SCRIPT, '--repo', repo, '--prune', '--yes'], { encoding: 'utf8', env: deskEnv() });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /could not remove \S+stuck/);
+  assert.match(r.stdout, /pruned 1/);
+  assert.ok(existsSync(join(pool, 'stuck')) && !existsSync(join(pool, 'spec1')));
+  assert.ok(branches(repo).includes('stuck'));
+});
+
+test('--prune keeps a worktree whose check is killed, and still prunes the rest', () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'spec', 'bug').code, 0);
+  // Kills the shell that asked for spec1's branch: the check itself, which had printed nothing yet.
+  const kill = 'if [[ "$*" == *spec1*"symbolic-ref -q --short"* ]]; then read -r p < /proc/$BASHPID/ppid; kill -9 "$p"; fi';
+  const r = spawnSync(BASH, ['-c', `git() { ${kill}; command git "$@"; }; export -f git; bash "$0" "$@"`,
+    SCRIPT, '--repo', repo, '--prune', '--yes', 'spec1', 'bug1'], { encoding: 'utf8', env: deskEnv() });
+  assert.match(r.stderr, /keeping \S+spec1: it could not be checked/);
+  assert.ok(existsSync(join(pool, 'spec1')));
+  assert.ok(!existsSync(join(pool, 'bug1')));
+});
+
+test('--status marks locked and kept worktrees; --open, --stale and --json narrow and format it', async () => {
+  const { repo, pool } = fixture();
+  assert.equal(desk(repo, '--print', 'bug', 'spec', 'feature', 'review', 'feature:topic', 'merge').code, 0);
+  git(join(pool, 'topic'), 'commit', '-q', '--allow-empty', '-m', 'one');
+  git(repo, 'worktree', 'lock', join(pool, 'spec1'));
+  git(repo, 'config', 'desk.keep', 'review*');
+  rmSync(join(pool, 'merge1'), { recursive: true, force: true });
+  const slots = (out) => out.split('\n').filter((l) => /^(open|free) /.test(l)).map((l) => l.trim().split(/\s+/)[2]);
+  const { pid, stop } = await liveBash();
+  try {
+    lock(join(pool, 'bug1'), pid);
+    let r = desk(repo, '--status');
+    assert.match(r.out, /^free  -\s+spec1\s.*clean  locked$/m);
+    assert.match(r.out, /^free  -\s+review1\s.*clean  kept$/m);
+    assert.deepEqual(slots(desk(repo, '--status', '--open').out), ['bug1']);
+    assert.deepEqual(slots(desk(repo, '--status', '--stale').out).sort(), ['feature1', 'merge1']);
+    r = desk(repo, '--status', '--json');
+    assert.equal(r.code, 0, r.err);
+    const j = JSON.parse(r.out);
+    assert.equal(j.base, 'origin/trunk');
+    const by = Object.fromEntries(j.worktrees.map((w) => [w.slot, w]));
+    assert.equal(j.worktrees.length, 7);
+    assert.deepEqual({ ...by.bug1, path: 0 }, { path: 0, slot: 'bug1', tab: 'open', pid: Number(pid), branch: null,
+      ahead: 0, behind: 0, state: 'clean', mark: null });
+    assert.ok(existsSync(by.bug1.path));
+    assert.deepEqual([by.topic.branch, by.topic.ahead, by.spec1.mark, by.merge1.state], ['topic', 1, 'locked', 'missing']);
+    assert.deepEqual(JSON.parse(desk(repo, '--status', '--open', '--json').out).worktrees.map((w) => w.slot), ['bug1']);
+  } finally { stop(); }
+});
+
+test('--open, --stale and --json need --status, and --open excludes --stale', () => {
+  const { repo } = fixture();
+  assert.match(desk(repo, '--print', '--json', 'bug').err, /go with --status/);
+  assert.match(desk(repo, '--status', '--open', '--stale').err, /either --open or --stale/);
+});
+
+test('a leftover folder that is no worktree is skipped, untouched', () => {
+  const { repo, pool } = fixture();
+  mkdirSync(join(pool, 'bug1'), { recursive: true });
+  writeFileSync(join(pool, 'bug1', 'left.txt'), 'x');
+  const r = desk(repo, '--print', 'bug');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /skipping bug1: exists but is not a worktree/);
+  assert.match(r.out, /app\.desk\\\\bug2/);
+  assert.deepEqual(readdirSync(join(pool, 'bug1')), ['left.txt']);
+});
+
+test('opening tabs clears dead tab entries and old brief copies, and nothing else', async () => {
+  const { root, repo } = fixture();
+  const tabs = join(root, 'tabs'), prompts = join(root, 'prompts');
+  mkdirSync(tabs); mkdirSync(prompts);
+  const { pid, stop } = await liveBash();
+  try {
+    for (const n of [pid, '999999', 'notes.txt']) writeFileSync(join(tabs, n), 'x\n');
+    const old = new Date(Date.now() - 8 * 86400000);
+    for (const n of ['desk-aaaaaaaa.md', 'projects.md', 'desk-bbbbbbbb.md']) writeFileSync(join(prompts, n), 'x\n');
+    for (const n of ['desk-aaaaaaaa.md', 'projects.md']) utimesSync(join(prompts, n), old, old);
+    const env = deskEnv({ DESK_TABS_DIR: tabs, DESK_PROMPTS: prompts });
+    const run = (...a) => spawnSync(BASH, ['-c', 'wt.exe() { :; }; export -f wt.exe; bash "$0" "$@"',
+      SCRIPT, '--repo', repo, ...a], { encoding: 'utf8', env });
+    assert.equal(run('--print', 'bug').status, 0);
+    assert.equal(readdirSync(tabs).length, 3, '--print clears nothing');
+    const r = run('bug');
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(readdirSync(tabs).sort(), [pid, 'notes.txt'].sort());
+    assert.deepEqual(readdirSync(prompts).sort(), ['desk-bbbbbbbb.md', 'projects.md']);
+  } finally { stop(); }
 });
