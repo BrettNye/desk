@@ -19,15 +19,20 @@ test('each hook prints one terminalSequence, a Windows Terminal ring for its sta
   const ring = (n) => [{ terminalSequence: `\u001b]9;4;${n}\u0007` }];
   assert.deepEqual(printed('UserPromptSubmit'), ring('3;0'));
   assert.deepEqual(printed('PostToolBatch'), ring('3;0'));
-  assert.deepEqual(printed('PreToolUse'), ring('4;100'));
-  assert.deepEqual(printed('Notification'), ring('4;100'));
+  assert.deepEqual(printed('PreToolUse'), ring('4;50'));
+  assert.deepEqual(printed('Notification'), ring('4;50'));
   assert.deepEqual(printed('Stop'), ring('1;100'));
-  assert.deepEqual(printed('StopFailure'), ring('2;100'));
+  assert.deepEqual(printed('StopFailure'), ring('2;25'));
   assert.deepEqual(printed('Interrupt'), ring('0;0'));
   assert.deepEqual(printed('SessionEnd'), ring('0;0'));
 });
 
-test('only tools that ask the user turn the ring yellow, and no hook runs in the background', () => {
+test('waiting, done and failed differ in fill, since the tab ring has no colour per state', () => {
+  const fill = (event) => printed(event)[0].terminalSequence.match(/;(\d+)\u0007$/)[1];
+  assert.equal(new Set(['PreToolUse', 'Stop', 'StopFailure'].map(fill)).size, 3);
+});
+
+test('only tools that ask the user show the waiting ring, and no hook runs in the background', () => {
   const { hooks } = signalSettings();
   assert.equal(hooks.PreToolUse[0].matcher, 'AskUserQuestion|ExitPlanMode');
   assert.match(hooks.Notification[0].matcher, /permission_prompt/);

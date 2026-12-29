@@ -210,11 +210,11 @@ Tabs you open after that show a ring in the tab header:
 | Ring | Meaning |
 |---|---|
 | spinning | Claude is working |
-| yellow | Claude is waiting for you: a permission prompt or a question |
+| half | Claude is waiting for you: a permission prompt or a question |
 | full | Claude has finished, and it is your turn |
-| red | the turn stopped on an error |
+| a quarter | the turn stopped on an error |
 
-A permission prompt turns the ring yellow after about six seconds, so one you answer at once does not. After you answer, the ring spins again when the tool has finished.
+Windows Terminal draws the ring in one colour, so look at how full it is. Its taskbar button does change colour: yellow for waiting, red for an error. A permission prompt shows the half ring after about six seconds, so one you answer at once does not. After you answer, the ring spins again when the tool has finished.
 
 desk does this with Claude Code hooks that it passes to the sessions in its own tabs. They run beside any hooks you have, and desk does not change your Claude settings. If you start `claude` with your own `--settings`, that session shows no ring.
 

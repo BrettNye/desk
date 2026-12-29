@@ -112,8 +112,8 @@
 # profile with its kept and blocked counts and the server list's age.
 #
 # --signals on makes every claude session in a tab opened from then on draw its
-# state in the tab header: a spinning ring while it works, yellow when it waits
-# for you, a full ring when it is done, red when the turn failed. The hooks that
+# state in the tab header: a spinning ring while it works, half when it waits for
+# you, full when it is done, a quarter when the turn failed. The hooks that
 # do it ride in the tab's own --settings file (~/.config/desk/signals.json, or
 # the MCP profile's), beside the hooks you have; no settings file of yours is
 # touched. A --settings of your own replaces them. --signals off stops it for
