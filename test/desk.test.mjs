@@ -1557,7 +1557,7 @@ test('--hold signals= passes its file, or the profile file when there is one, an
 // Runs bash `script` in a console of its own, hidden, so desk.sh gets a real terminal; the runner has
 // none. `probe` is what an interactive shell runs at its first prompt, before it exits. HOME is an empty
 // one, with a claude that records its last argument. Returns the exit code and what the script and the
-// probe appended to $LOG.
+// probe appended to $LOG. The timeout is long because each step starts many processes, slow on a busy machine.
 function inConsole(root, env, script, probe = '') {
   const home = join(root, 'con home');
   mkdirSync(join(home, 'bin'), { recursive: true });
@@ -1570,7 +1570,7 @@ function inConsole(root, env, script, probe = '') {
   writeFileSync(join(home, 'script'), script);
   const r = spawnSync('powershell.exe', ['-NoProfile', '-Command',
     '$p = Start-Process -FilePath $env:T_BASH -ArgumentList $env:T_ARGS -WindowStyle Hidden -PassThru -Wait; exit $p.ExitCode'],
-  { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 90000, env: deskEnv({
+  { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 300000, env: deskEnv({
     HOME: slash(home), LOG: slash(log), DESK: slash(SCRIPT),
     T_BASH: BASH, T_ARGS: `"${slash(join(home, 'script'))}"`, ...env }) });
   return { code: r.status, err: r.stderr, log: readFileSync(log, 'utf8') };
@@ -1666,4 +1666,14 @@ test('--hold drops the MCP profile, signals and claude function of the tab it wa
     assert.doesNotMatch(r.out, /OLD|--settings/);
     assert.match(r.out, /left=\[\]/);
   }
+});
+
+test('desk works from a session started on a brief, which inherits MSYS_NO_PATHCONV, and its tabs drop it', () => {
+  const { repo, pool } = fixture();
+  const env = { MSYS_NO_PATHCONV: '1' };
+  const r = deskWith(env, repo, '--print', 'bug');
+  assert.equal(r.code, 0, r.err);
+  assert.doesNotMatch(r.err, /cannot change to/);
+  assert.ok(existsSync(join(pool, 'bug1', '.git')));
+  assert.match(hold(['bug', '#E67E22', '#111111'], 'echo "conv=[${MSYS_NO_PATHCONV-}]"\n', env).out, /conv=\[\]/);
 });

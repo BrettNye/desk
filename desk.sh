@@ -143,6 +143,11 @@ die() { echo "desk: $*" >&2; exit 1; }
 warn() { echo "desk: $*" >&2; }
 upath() { cygpath -u "$1"; }
 
+# A session started on a brief has this set, for the brief's sake (see the rc
+# file below), and hands it to all it runs. With it, git and node here would get
+# /c/... paths they cannot open, and a tab opened from there would keep it.
+unset MSYS_NO_PATHCONV
+
 # Runs inside the new tab: --hold ROLE COLOR TEXT [lock] [setup]
 # [account=PATH] [mcp=FILE] [signals=FILE] [prompt=FILE]. exec keeps the pid, so the lock stays valid for
 # the life of the interactive shell and goes stale on its own when it exits.
