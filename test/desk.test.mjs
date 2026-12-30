@@ -1570,8 +1570,8 @@ function inConsole(root, env, script, probe = '') {
   writeFileSync(join(home, 'script'), script);
   const r = spawnSync('powershell.exe', ['-NoProfile', '-Command',
     '$p = Start-Process -FilePath $env:T_BASH -ArgumentList $env:T_ARGS -WindowStyle Hidden -PassThru -Wait; exit $p.ExitCode'],
-  { encoding: 'utf8', windowsHide: true, timeout: 90000, env: deskEnv({
-    HOME: slash(home), USERPROFILE: home, LOG: slash(log), DESK: slash(SCRIPT),
+  { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 90000, env: deskEnv({
+    HOME: slash(home), LOG: slash(log), DESK: slash(SCRIPT),
     T_BASH: BASH, T_ARGS: `"${slash(join(home, 'script'))}"`, ...env }) });
   return { code: r.status, err: r.stderr, log: readFileSync(log, 'utf8') };
 }
