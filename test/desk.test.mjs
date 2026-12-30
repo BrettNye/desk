@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SCRIPT = fileURLToPath(new URL('../desk.sh', import.meta.url));
@@ -1552,4 +1552,118 @@ test('--hold signals= passes its file, or the profile file when there is one, an
     'claude hi\necho "exit 7" > "$HOME/bin/claude"\nclaude hi; echo "rc=$?"\n');
   assert.match(r.out, /^ARG\[C:\/m\/tickets\.json\]\nARG\[hi\]$/m);
   assert.match(r.out, /^rc=7$/m);
+});
+
+// Runs bash `script` in a console of its own, hidden, so desk.sh gets a real terminal; the runner has
+// none. `probe` is what an interactive shell runs at its first prompt, before it exits. HOME is an empty
+// one, with a claude that records its last argument. Returns the exit code and what the script and the
+// probe appended to $LOG.
+function inConsole(root, env, script, probe = '') {
+  const home = join(root, 'con home');
+  mkdirSync(join(home, 'bin'), { recursive: true });
+  const log = join(home, 'log');
+  writeFileSync(log, '');
+  writeFileSync(join(home, 'probe'), probe);
+  writeFileSync(join(home, 'bin', 'claude'), '#!/usr/bin/env bash\nprintf "claude[%s]\\n" "${@: -1}" >> "$LOG"\n');
+  writeFileSync(join(home, '.bash_profile'),
+    'PATH="$(cygpath -u "$HOME/bin"):$PATH"\nPROMPT_COMMAND=\'. "$HOME/probe"; exit 0\'\n');
+  writeFileSync(join(home, 'script'), script);
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-Command',
+    '$p = Start-Process -FilePath $env:T_BASH -ArgumentList $env:T_ARGS -WindowStyle Hidden -PassThru -Wait; exit $p.ExitCode'],
+  { encoding: 'utf8', windowsHide: true, timeout: 90000, env: deskEnv({
+    HOME: slash(home), USERPROFILE: home, LOG: slash(log), DESK: slash(SCRIPT),
+    T_BASH: BASH, T_ARGS: `"${slash(join(home, 'script'))}"`, ...env }) });
+  return { code: r.status, err: r.stderr, log: readFileSync(log, 'utf8') };
+}
+
+const TAB_STATE = 'echo "pid=$$ tab=$DESK_TAB lock=$(cat "$(git rev-parse --git-dir)/desk.lock") role=$DESK_ROLE cwd=$(pwd)" >> "$LOG"\n';
+
+test('--in-place turns the terminal it runs in into the tab, and gives it back on exit', () => {
+  const root = mkdtempSync(join(tmpdir(), 'desk in place '));
+  roots.push(root);
+  const { repo } = fixture();
+  const pool = join(root, 'pool');
+  git(repo, 'config', 'desk.pool', slash(relative(repo, pool)));
+  const r = inConsole(root, { REPO: slash(repo) },
+    'cd "$REPO"\nbash "$DESK" bug --in-place\necho "back rc=$? cwd=$(pwd)" >> "$LOG"\n'
+    + 'bash "$DESK" --status | tr -d "\\r" >> "$LOG"\n', TAB_STATE);
+  assert.equal(r.code, 0, r.err + r.log);
+  const [, pid, tab, lock_, cwd] = r.log.match(/^pid=(\d+) tab=(\d+) lock=(\d+) role=bug cwd=(.*)$/m) ?? [];
+  assert.ok(pid, r.log);
+  assert.equal(tab, pid);
+  assert.equal(lock_, pid);
+  assert.match(cwd, /desk in place .*\/pool\/bug1$/);
+  assert.match(r.log, /^back rc=0 cwd=.*\/app$/m);
+  assert.match(r.log, /^free .* bug1 /m, 'the lock went stale when the shell ended');
+});
+
+test('--in-place --prompt starts claude on the brief, then leaves the shell', () => {
+  const { root, repo } = fixture();
+  const brief = '/fix "it"; $(nope) `x`';
+  const r = inConsole(root, { REPO: slash(repo), BRIEF: brief, MSYS2_ENV_CONV_EXCL: 'BRIEF' },
+    'cd "$REPO"\nbash "$DESK" bug --in-place --prompt "$BRIEF"\n', 'echo shell >> "$LOG"\n');
+  assert.equal(r.log, `claude[${brief}]\nshell\n`);
+});
+
+test('--in-place is refused in the terminal of a tab that holds a slot, and touches nothing', () => {
+  const { root, repo, pool } = fixture();
+  const again = 'bash "$DESK" --repo "$REPO" review --in-place 2>> "$LOG"\necho "rc=$?" >> "$LOG"\n';
+  const r = inConsole(root, { REPO: slash(repo) }, 'cd "$REPO"\nbash "$DESK" bug --in-place\n', again);
+  assert.match(r.log, /this terminal is already a desk tab .*exit/);
+  assert.match(r.log, /rc=1/);
+  assert.ok(!existsSync(join(pool, 'review1')));
+});
+
+test('--in-place runs when the desk tab it inherits from is in another terminal, or holds no slot', async () => {
+  const { root, repo } = fixture();
+  const { pid, stop } = await liveBash();
+  try {
+    const r = inConsole(root, { REPO: slash(repo), DESK_TAB: pid, DESK_ROLE: 'bug' },
+      'cd "$REPO"\nbash "$DESK" bug --in-place 2>> "$LOG"\n', TAB_STATE);
+    assert.match(r.log, /role=bug/);
+  } finally { stop(); }
+  resetRoles();
+  assert.equal(desk(repo, '--register', 'desk-role', '--color', '112233', '--no-worktree').code, 0);
+  const r = inConsole(root, { REPO: slash(repo) }, 'cd "$REPO"\nbash "$DESK" desk-role --in-place\n',
+    'if [[ $DESK_ROLE == desk-role ]]; then bash "$DESK" bug --in-place 2>> "$LOG"; else\n' + TAB_STATE + 'fi\n');
+  resetRoles();
+  assert.match(r.log, /role=bug/);
+});
+
+test('--in-place --print prepares the slot and shows a command that runs it', () => {
+  const { repo, pool } = fixture();
+  const r = desk(repo, '--print', '--in-place', 'bug');
+  assert.equal(r.code, 0, r.err);
+  assert.ok(existsSync(join(pool, 'bug1', '.git')));
+  assert.match(r.out, /^tab bug: account default/m);
+  assert.match(r.out, /^cd \S*app\.desk\/bug1 && bash \S*desk\.sh --hold bug \S+ \S+ lock\s*$/m);
+  assert.doesNotMatch(r.out, /wt\.exe/);
+});
+
+test('--in-place refuses several tabs, --here and a run with no terminal, before any slot exists', () => {
+  const { repo, pool } = fixture();
+  const briefs = () => (existsSync(PROMPTS) ? readdirSync(PROMPTS) : []);
+  const before = briefs();
+  for (const roles of [['bug*'], ['bug', 'review']]) {
+    assert.match(desk(repo, '--print', '--in-place', ...roles).err, /--in-place runs one tab; this run opens 2/);
+  }
+  assert.match(deskWith({ DESK_ROLE: 'bug' }, repo, '--print', '--in-place', '--here').err, /--in-place does not go with --here/);
+  const r = desk(repo, '--in-place', '--prompt', 'x', 'bug');
+  assert.equal(r.code, 1);
+  assert.match(r.err, /--in-place needs a terminal/);
+  assert.ok(!existsSync(pool));
+  assert.deepEqual(briefs(), before);
+});
+
+test('--hold drops the MCP profile, signals and claude function of the tab it was started from', () => {
+  const inherited = { DESK_TAB_SETTINGS: 'C:/old.json', DESK_MCP_SETTINGS: 'C:/old.json', DESK_SIGNALS: 'on',
+    'BASH_FUNC_claude%%': '() { echo OLD; }' };
+  const older = { DESK_MCP_SETTINGS: 'C:/old.json', 'BASH_FUNC_claude%%': '() { echo OLD; }' };
+  for (const env of [inherited, older]) {
+    const r = hold(['bug', '#E67E22', '#111111'],
+      'claude hi\necho "left=[${DESK_TAB_SETTINGS-}${DESK_MCP_SETTINGS-}${DESK_SIGNALS-}]"\n', env);
+    assert.match(r.out, /ARG\[hi\]/);
+    assert.doesNotMatch(r.out, /OLD|--settings/);
+    assert.match(r.out, /left=\[\]/);
+  }
 });

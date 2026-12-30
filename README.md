@@ -7,7 +7,7 @@ Coloured Windows Terminal tabs, one git worktree per tab. Run several Claude Cod
 You need:
 
 - Windows 11
-- Windows Terminal
+- Windows Terminal (without it, only [`--in-place`](#using-the-terminal-you-are-in) works)
 - Git for Windows
 - Node 22 or later
 
@@ -74,6 +74,8 @@ desk --doctor
 ```
 
 It checks what desk needs and prints one line per check: `ok`, `warn` or `FAIL`. It checks that git, Windows Terminal (`wt.exe`), Node 22 or later and `claude` are installed, that your `contexts.json` reads and each account folder in it exists, that every MCP profile a role uses exists, and that your saved Windows Terminal profile exists. Inside a repo it also checks the repo's desk settings: that the base branch exists and that each `desk.copy` file is in the main checkout.
+
+A missing Windows Terminal is a `warn`, because `--in-place` works without it.
 
 It changes nothing. It exits with 1 if any check is `FAIL`, so a script can use it.
 
@@ -149,6 +151,22 @@ desk --here --prompt-file brief.md
 desk opens a new tab on the same worktree and role, with a fresh Claude session on the brief. Nothing is checked out or copied, so your uncommitted work stays. The new tab takes over the lock. Close the old tab yourself.
 
 `--here` runs only from a desk tab. If another open tab holds the worktree, desk refuses; add `--force` to go ahead. From a tab opened by an older version of desk, which has no `DESK_TAB`, you also need `--force`.
+
+## Using the terminal you are in
+
+desk normally opens a new Windows Terminal tab. To get a slot in a terminal that Windows Terminal does not own, such as the terminal panel in VS Code or in the Claude desktop app, add `--in-place`:
+
+```
+desk feature --in-place
+```
+
+desk prepares the slot as usual, then turns the terminal you are in into the desk tab. It works from PowerShell, cmd and Git Bash, and the desk shell is Git Bash in each case. Type `exit` to free the slot and go back to the shell you came from.
+
+It takes one role or `role:name`, and works with `--prompt` and `--prompt-file`. The account, MCP profile and `desk.setup` are the same as in a new tab. The terminal keeps its own title and colour.
+
+If the terminal is already a desk tab with a slot, desk refuses. Type `exit` first, or use another terminal. It also refuses together with `--here`: you are already in that worktree, so run `claude` there.
+
+In cmd, if you press Ctrl+C while desk is still starting, cmd may ask `Terminate batch job (Y/N)?` when you leave the shell. Either answer is fine.
 
 ## Cleaning up
 

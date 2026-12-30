@@ -4,6 +4,8 @@
 #   desk.sh [--repo PATH] [--force] [--print] ROLE[:NAME] ...
 #   desk.sh [--repo PATH] [--force] [--print] (--prompt TEXT | --prompt-file FILE) ROLE[:NAME]
 #   desk.sh [--force] [--print] --here [--prompt TEXT | --prompt-file FILE]
+#   desk.sh [--repo PATH] [--force] [--print] --in-place [--prompt TEXT | --prompt-file FILE] ROLE[:NAME]
+#                                    run the tab in this terminal, not a new one
 #   desk.sh [--repo PATH] --status [--open | --stale] [--json]
 #                                    slots with branch, commits ahead/behind base, clean/dirty
 #   desk.sh [--repo PATH] --init     walk this repo through its desk.* settings
@@ -59,6 +61,14 @@
 # version of desk (no DESK_TAB), or when another open tab holds the worktree,
 # add --force. A tab that has a worktree lock has DESK_TAB, the pid in
 # desk.lock; --no-worktree tabs write no lock.
+#
+# --in-place turns the terminal it runs in into the desk tab, for terminals
+# wt.exe does not open, such as an editor's panel. The slot, lock, account, MCP
+# profile, setup and brief are the same as in a new tab; there is no tab title
+# or colour. Leaving the shell frees the slot and returns to the shell that ran
+# desk. It runs one tab, needs a terminal, does not go with --here, and is
+# refused in the terminal of a desk tab that already holds a slot: leave that
+# one first. --print shows the command it would run.
 #
 # --prune removes worktrees that are closed, clean, and whose work is safe:
 # merged into the default branch, or held by another branch, remote branch or
@@ -169,6 +179,12 @@ if [[ ${1:-} == --hold ]]; then
   for v in $(compgen -e); do [[ $v == CLAUDE_CODE_* ]] && unset "$v"; done
   if [[ $hold_acctset ]]; then
     if [[ $hold_account ]]; then export CLAUDE_CONFIG_DIR=$hold_account; else unset CLAUDE_CONFIG_DIR; fi
+  fi
+  # Nor does a tab run on another's profile or signals: one started from a desk
+  # tab inherits these, and the claude function that applies them (see below).
+  if [[ ${DESK_TAB_SETTINGS:-}${DESK_MCP_SETTINGS:-} ]]; then
+    unset DESK_TAB_SETTINGS DESK_MCP_SETTINGS DESK_SIGNALS
+    unset -f claude
   fi
   # The panel's process view takes a session's account from this registry:
   # "<pid> <account dir name|default>" under this shell's Windows pid. The
@@ -304,13 +320,14 @@ holder() { find_holder "$1"; [[ $HOLDER ]] && echo "$HOLDER"; return 0; }
 repo=. force= print= status= prune= yes= register= color= nowt= unregister= roles=
 signals= status_open= status_stale= status_json=
 group= list= groups= ungroup= mcp= nomcp= mcpprofiles= mcpscan= init= doctor=
-prompt_set= prompt_text= prompt_file= prompt_copy= here= here_dir=
+prompt_set= prompt_text= prompt_file= prompt_copy= here= here_dir= inplace=
 specs=()
 while (($#)); do
   case $1 in
     --repo) repo=${2:?--repo needs a path}; shift 2 ;;
     --force) force=1; shift ;;
     --here) here=1; shift ;;
+    --in-place) inplace=1; shift ;;
     --print) print=1; shift ;;
     --status) status=1; shift ;;
     --open) status_open=1; shift ;;
@@ -942,6 +959,21 @@ if [[ $prune ]]; then
   exit 0
 fi
 
+# --in-place takes over this terminal, so it needs one, and one that no desk tab
+# with a slot is already using: its shell would wait underneath, its slot still
+# held. The terminals are compared because DESK_TAB alone proves nothing: an
+# editor started from a desk tab hands it to every terminal it opens.
+if [[ $inplace ]]; then
+  [[ $here ]] && die "--in-place does not go with --here, whose worktree this terminal's tab holds; run claude here instead"
+  if [[ -z $print ]]; then
+    [[ -t 0 && -t 1 ]] || die "--in-place needs a terminal to run the tab in"
+    if [[ ${DESK_TAB:-} =~ ^[0-9]+$ && -z ${NOWT[${DESK_ROLE:-none}]:-} ]] \
+      && t=$(cat "/proc/$DESK_TAB/ctty" 2>/dev/null) && [[ $t == "$(tty)" ]]; then
+      die "this terminal is already a desk tab (${DESK_ROLE:-no role}) with a slot; exit it first, or use another terminal"
+    fi
+  fi
+fi
+
 # --here hands this tab's own worktree to a fresh session: the role is the
 # tab's, the directory is the checkout it runs in. Resolved before expand so a
 # prompt counts it as the one tab, and before any worktree is touched.
@@ -959,6 +991,7 @@ fi
 for s in "${specs[@]}"; do expand "$s"; done
 specs=("${expanded[@]}")
 ((${#specs[@]})) || die "no roles given (known: ${!COLOR[*]}); see --help"
+[[ $inplace ]] && ((${#specs[@]} > 1)) && die "--in-place runs one tab; this run opens ${#specs[@]}"
 if [[ $prompt_set || $prompt_file ]]; then
   ((${#specs[@]} == 1)) || die "--prompt opens one tab; this run opens ${#specs[@]}"
   mkdir -p "$PROMPTS"
@@ -1147,9 +1180,21 @@ sweep_leftovers() {
 if [[ $print ]]; then
   trap - EXIT   # the printed command names the copy, so it stays
   printf '%s\n' "${notes[@]}"
+  if [[ $inplace ]]; then
+    printf 'cd %q && ' "$dir"; printf '%q ' bash "$(realpath "${BASH_SOURCE[0]}")" "${hold[@]}"; echo
+    exit 0
+  fi
   printf '%q ' wt.exe -w "$name" "${args[@]}"; echo
 else
   sweep_leftovers 2>/dev/null || true
+  if [[ $inplace ]]; then
+    # The loop above ran once, so dir and hold are this tab's. exec keeps the
+    # pid and drops the EXIT trap: the tab owns the brief's copy from here.
+    script=$(realpath "${BASH_SOURCE[0]}")
+    cd "$dir"
+    echo "desk: $title in $(cygpath -m "$dir"); exit returns to the shell you came from"
+    exec bash "$script" "${hold[@]}"
+  fi
   wt.exe -w "$name" "${args[@]}"
   trap - EXIT   # the tab owns the copy now
 fi

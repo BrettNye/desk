@@ -42,11 +42,11 @@ test('all present gives only ok lines', () => {
   assert.equal(exitCode(results), 0);
 });
 
-test('missing wt is FAIL, missing claude is warn', () => {
+test('missing wt or claude is warn', () => {
   const results = runChecks(input(), fakeDeps({ on: ['git'] }));
-  assert.equal(level(results, 'wt.exe'), 'FAIL');
+  assert.equal(level(results, 'wt.exe'), 'warn');
   assert.equal(level(results, 'claude'), 'warn');
-  assert.equal(exitCode(results), 1);
+  assert.equal(exitCode(results), 0);
 });
 
 test('node 20 is FAIL', () => {
